@@ -1,3 +1,4 @@
+#include <stdio.h>
 /*
  * BREW runtime subset used by Orcs & Elves and Orcs & Elves II (see brew_shim.h),
  * running inside the game module. Bitmaps and 2D drawing are plain C here;
@@ -65,16 +66,6 @@ IBitmap *IBITMAP_Create(int w, int h)
 
 /* Fills game pixels [x, x + w) of game row y with c, as scale x scale device
  * blocks (the caller has clipped). */
-static void put_span(IBitmap *b, int x, int y, int w, uint16_t c)
-{
-	int s = b->scale, i, r;
-	for (r = 0; r < s; r++) {
-		uint16_t *p = b->px + (y * s + r) * b->pitch + x * s;
-		for (i = 0; i < w * s; i++)
-			p[i] = c;
-	}
-}
-
 void IBITMAP_Release(IBitmap *b)
 {
 	if (!b || b == screen)
@@ -84,91 +75,23 @@ void IBITMAP_Release(IBitmap *b)
 	free(b);
 }
 
-static int clip_rect(int *x, int *y, int *w, int *h, int bw, int bh)
-{
-	if (*x < 0) { *w += *x; *x = 0; }
-	if (*y < 0) { *h += *y; *y = 0; }
-	if (*x + *w > bw) *w = bw - *x;
-	if (*y + *h > bh) *h = bh - *y;
-	return *w > 0 && *h > 0;
+static void bitmapCommand(oeRaster_t *cmd, IBitmap *dst, IBitmap *src) {
+    cmd->dstW=dst->width;cmd->dstH=dst->height;cmd->dstPitch=dst->pitch;cmd->dstScale=dst->scale;
+    if(src) { cmd->srcW=src->width;cmd->srcH=src->height;cmd->srcPitch=src->pitch;cmd->srcScale=src->scale; }
+    trap_Raster(cmd,dst->px,src?src->px:NULL);
 }
-
-int IBITMAP_FillRect(IBitmap *b, const AEERect *rc, NativeColor c, int rop)
-{
-	int x = rc->x, y = rc->y, w = rc->dx, h = rc->dy;
-	/* FillRect with AEE_RO_TRANSPARENT is BREW's IBitmap_Invalidate: mark dirty, draw nothing. */
-	if (rop == AEE_RO_TRANSPARENT)
-		return SUCCESS;
-	if (!b || !clip_rect(&x, &y, &w, &h, b->width, b->height))
-		return SUCCESS;
-	for (int j = 0; j < h; j++)
-		put_span(b, x, y + j, w, (uint16_t)c);
-	return SUCCESS;
+int IBITMAP_FillRect(IBitmap *b,const AEERect *rc,NativeColor color,int rop) {
+    oeRaster_t cmd;
+    if(!b || rop==AEE_RO_TRANSPARENT) return SUCCESS;
+    memset(&cmd,0,sizeof(cmd));cmd.dx=rc->x;cmd.dy=rc->y;cmd.w=rc->dx;cmd.h=rc->dy;cmd.color=color;
+    bitmapCommand(&cmd,b,NULL);return SUCCESS;
 }
-
-int IBITMAP_BltIn(IBitmap *dst, int xDst, int yDst, int dx, int dy, IBitmap *src, int xSrc, int ySrc, int rop)
-{
-	int i, j;
-	if (!dst || !src)
-		return EFAILED;
-	/* clip against the source */
-	if (xSrc < 0) { xDst -= xSrc; dx += xSrc; xSrc = 0; }
-	if (ySrc < 0) { yDst -= ySrc; dy += ySrc; ySrc = 0; }
-	if (xSrc + dx > src->width) dx = src->width - xSrc;
-	if (ySrc + dy > src->height) dy = src->height - ySrc;
-	/* clip against the destination */
-	if (xDst < 0) { xSrc -= xDst; dx += xDst; xDst = 0; }
-	if (yDst < 0) { ySrc -= yDst; dy += yDst; yDst = 0; }
-	if (xDst + dx > dst->width) dx = dst->width - xDst;
-	if (yDst + dy > dst->height) dy = dst->height - yDst;
-	if (dx <= 0 || dy <= 0)
-		return SUCCESS;
-	if (src->scale != 1) {
-		/* an HD picture (Brew_hdBitmap): its device pixels sampled at the destination's */
-		int s = dst->scale, t = src->scale, r, c;
-		uint16_t key = (uint16_t)src->transparent;
-		for (r = 0; r < dy * s; r++) {
-			const uint16_t *sp = src->px + (ySrc * t + r * t / s) * src->pitch + xSrc * t;
-			uint16_t *d = dst->px + (yDst * s + r) * dst->pitch + xDst * s;
-			for (c = 0; c < dx * s; c++) {
-				uint16_t v = sp[c * t / s];
-				if (rop != AEE_RO_TRANSPARENT || v != key)
-					d[c] = v;
-			}
-		}
-		return SUCCESS;
-	}
-	if (dst->scale > 1) {
-		/* into the HD screen: every source pixel becomes a scale x scale block */
-		int s = dst->scale, r, k;
-		for (j = 0; j < dy; j++) {
-			const uint16_t *sp = src->px + (ySrc + j) * src->pitch + xSrc;
-			uint16_t key = (uint16_t)src->transparent;
-			for (r = 0; r < s; r++) {
-				uint16_t *d = dst->px + ((yDst + j) * s + r) * dst->pitch + xDst * s;
-				for (i = 0; i < dx; i++, d += s) {
-					if (rop == AEE_RO_TRANSPARENT && sp[i] == key)
-						continue;
-					for (k = 0; k < s; k++)
-						d[k] = sp[i];
-				}
-			}
-		}
-		return SUCCESS;
-	}
-	for (j = 0; j < dy; j++) {
-		const uint16_t *s = src->px + (ySrc + j) * src->pitch + xSrc;
-		uint16_t *d = dst->px + (yDst + j) * dst->pitch + xDst;
-		if (rop == AEE_RO_TRANSPARENT) {
-			uint16_t key = (uint16_t)src->transparent;
-			for (i = 0; i < dx; i++)
-				if (s[i] != key)
-					d[i] = s[i];
-		} else {
-			memmove(d, s, (size_t)dx * sizeof(uint16_t));
-		}
-	}
-	return SUCCESS;
+int IBITMAP_BltIn(IBitmap *dst,int xDst,int yDst,int w,int h,IBitmap *src,int xSrc,int ySrc,int rop) {
+    oeRaster_t cmd;
+    if(!dst || !src) return EFAILED;
+    memset(&cmd,0,sizeof(cmd));cmd.operation=OE_RASTER_BITMAP;cmd.dx=xDst;cmd.dy=yDst;cmd.sx=xSrc;cmd.sy=ySrc;cmd.w=w;cmd.h=h;
+    cmd.keyed=rop==AEE_RO_TRANSPARENT;cmd.color=src->transparent;
+    bitmapCommand(&cmd,dst,src);return SUCCESS;
 }
 
 /* A picture shown from another one (OE_TRAP_RES_IMAGE: a mod's HD picture, the id Tech 3
@@ -182,7 +105,20 @@ void Brew_hdBitmap(int resId, IBitmap *b)
 
 	if (!b || b->scale != 1 || b->width <= 0 || b->height <= 0)
 		return;
-	info[2] = Brew_screenScale();
+	/* Extended Cyrillic atlases keep the original seven rows and add three. */
+    if (Loc_Russian() && (resId==5022 || resId==5038 || resId==3011 || resId==3012)) {
+        int height=b->height/7*10;
+        IBitmap target;AEERect rectangle;
+        uint16_t *expanded=malloc((size_t)b->width*height*sizeof(*expanded));
+        if(!expanded) return;
+        memset(&target,0,sizeof(target));target.px=expanded;target.width=b->width;target.height=height;target.pitch=b->width;target.scale=1;
+        rectangle.x=rectangle.y=0;rectangle.dx=(short)target.width;rectangle.dy=(short)height;
+        IBITMAP_FillRect(&target,&rectangle,0xf81f,AEE_RO_COPY);
+        IBITMAP_BltIn(&target,0,0,b->width,b->height,b,0,0,AEE_RO_COPY);
+        if(b->ownsPixels) free(b->px);
+        b->px=expanded;b->ownsPixels=1;b->pitch=b->width;b->height=height;
+    }
+    info[2] = Brew_screenScale();
 	if (!trap_ResImage(resId, NULL, 0, info) || info[0] % b->width || info[1] % b->height ||
 	    info[0] / b->width != info[1] / b->height)
 		return;
@@ -211,30 +147,16 @@ void Brew_hdBitmap(int resId, IBitmap *b)
 }
 
 /* Brew_hdBitmap's pixel at game pixel (x, y) of the picture, sub-pixel (i, j) of the screen's s x s block */
-uint16_t Brew_hdPixel(const IBitmap *b, int x, int y, int i, int j, int s)
-{
-	int t = b->scale;
-	return b->px[(y * t + j * t / s) * b->pitch + x * t + i * t / s];
+void Brew_renderImage(IBitmap *dst,const IBitmap *src,int dx,int dy,int sx,int sy,int w,int h,int game,int blend,int keyed,const short *key) {
+    oeRaster_t c;
+    if(!dst || !src)return;
+    memset(&c,0,sizeof(c));c.operation=OE_RASTER_IMAGE;c.dx=dx;c.dy=dy;c.sx=sx;c.sy=sy;c.w=w;c.h=h;
+    c.game=game;c.blend=blend;c.keyed=keyed;c.color=(int)src->transparent;
+    if(key) { c.keyFrom=(unsigned short)key[0];c.keyTo=(unsigned short)key[1]; }
+    bitmapCommand(&c,dst,(IBitmap *)src);
 }
-#define hd_pixel Brew_hdPixel
-
-void Brew_blendHd(IBitmap *dst, int dx, int dy, int w, int h, const IBitmap *src, int sx, int sy, int keyed,
-                  int (*op)(int d, int s, void *arg), void *arg)
-{
-	int s = dst->scale, x, y, i, j;
-	for (y = 0; y < h; y++) {
-		for (j = 0; j < s; j++) {
-			uint16_t *d = dst->px + ((dy + y) * s + j) * dst->pitch + dx * s;
-			for (x = 0; x < w; x++) {
-				for (i = 0; i < s; i++, d++) {
-					uint16_t v = hd_pixel(src, sx + x, sy + y, i, j, s);
-					if (keyed && v == 0xf81f)
-						continue;
-					*d = (uint16_t)op(*d, v, arg);
-				}
-			}
-		}
-	}
+void Brew_blendHd(IBitmap *dst,int dx,int dy,int w,int h,const IBitmap *src,int sx,int sy,int keyed,int blend,void *arg) {
+    Brew_renderImage(dst,src,dx,dy,sx,sy,w,h,1,blend,keyed,(const short *)arg);
 }
 
 int IBITMAP_SetTransparencyColor(IBitmap *b, NativeColor c)
@@ -377,101 +299,19 @@ void IGRAPHICS_Translate(IGraphics *g, int16_t x, int16_t y)
 	g->ty = (int16_t)(g->ty + y);
 }
 
-static void g_pixel(IGraphics *g, int x, int y, NativeColor c)
-{
-	if (x < g->clip.x || y < g->clip.y || x >= g->clip.x + g->clip.dx || y >= g->clip.y + g->clip.dy)
-		return;
-	if (x < 0 || y < 0 || x >= g->dst->width || y >= g->dst->height)
-		return;
-	put_span(g->dst, x, y, 1, (uint16_t)c);
+static int graphicsCommand(IGraphics *g,int operation,int x,int y,int w,int h) {
+    oeRaster_t c;
+    if(!g->dst)return EFAILED;
+    memset(&c,0,sizeof(c));c.operation=operation;c.dx=x+g->tx;c.dy=y+g->ty;c.w=w;c.h=h;
+    c.color=(int)(operation==8?g->background:g->color);c.fillColor=(int)g->fillColor;c.fill=g->fill;
+    c.clipX=g->clip.x;c.clipY=g->clip.y;c.clipW=g->clip.dx;c.clipH=g->clip.dy;
+    if(operation==5) { c.sx=w+g->tx;c.sy=h+g->ty;c.w=c.h=0; }
+    bitmapCommand(&c,g->dst,NULL);return SUCCESS;
 }
-
-static void g_hspan(IGraphics *g, int x0, int x1, int y, NativeColor c)
-{
-	int cx0 = g->clip.x, cx1 = g->clip.x + g->clip.dx - 1;
-	if (y < g->clip.y || y >= g->clip.y + g->clip.dy || y < 0 || y >= g->dst->height)
-		return;
-	if (cx0 < 0) cx0 = 0;
-	if (cx1 > g->dst->width - 1) cx1 = g->dst->width - 1;
-	if (x0 < cx0) x0 = cx0;
-	if (x1 > cx1) x1 = cx1;
-	if (x0 <= x1)
-		put_span(g->dst, x0, y, x1 - x0 + 1, (uint16_t)c);
-}
-
-int IGRAPHICS_DrawLine(IGraphics *g, const AEELine *ln)
-{
-	int x0 = ln->sx + g->tx, y0 = ln->sy + g->ty, x1 = ln->ex + g->tx, y1 = ln->ey + g->ty;
-	int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
-	int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
-	int err = dx + dy;
-	if (!g->dst)
-		return EFAILED;
-	for (;;) {
-		g_pixel(g, x0, y0, g->color);
-		if (x0 == x1 && y0 == y1)
-			break;
-		int e2 = 2 * err;
-		if (e2 >= dy) { err += dy; x0 += sx; }
-		if (e2 <= dx) { err += dx; y0 += sy; }
-	}
-	return SUCCESS;
-}
-
-int IGRAPHICS_DrawRect(IGraphics *g, const AEERect *rc)
-{
-	int x = rc->x + g->tx, y = rc->y + g->ty, w = rc->dx, h = rc->dy;
-	if (!g->dst || w <= 0 || h <= 0)
-		return SUCCESS;
-	if (g->fill)
-		for (int j = y + 1; j < y + h - 1; j++)
-			g_hspan(g, x + 1, x + w - 2, j, g->fillColor);
-	g_hspan(g, x, x + w - 1, y, g->color);
-	g_hspan(g, x, x + w - 1, y + h - 1, g->color);
-	for (int j = y; j < y + h; j++) {
-		g_pixel(g, x, j, g->color);
-		g_pixel(g, x + w - 1, j, g->color);
-	}
-	return SUCCESS;
-}
-
-int IGRAPHICS_DrawCircle(IGraphics *g, const AEECircle *c)
-{
-	int cx = c->cx + g->tx, cy = c->cy + g->ty, r = c->r;
-	int x = r, y = 0, err = 1 - r;
-	if (!g->dst || r < 0)
-		return SUCCESS;
-	while (x >= y) {
-		if (g->fill) {
-			g_hspan(g, cx - x, cx + x, cy + y, g->fillColor);
-			g_hspan(g, cx - x, cx + x, cy - y, g->fillColor);
-			g_hspan(g, cx - y, cx + y, cy + x, g->fillColor);
-			g_hspan(g, cx - y, cx + y, cy - x, g->fillColor);
-		}
-		g_pixel(g, cx + x, cy + y, g->color); g_pixel(g, cx - x, cy + y, g->color);
-		g_pixel(g, cx + x, cy - y, g->color); g_pixel(g, cx - x, cy - y, g->color);
-		g_pixel(g, cx + y, cy + x, g->color); g_pixel(g, cx - y, cy + x, g->color);
-		g_pixel(g, cx + y, cy - x, g->color); g_pixel(g, cx - y, cy - x, g->color);
-		y++;
-		if (err < 0) {
-			err += 2 * y + 1;
-		} else {
-			x--;
-			err += 2 * (y - x) + 1;
-		}
-	}
-	return SUCCESS;
-}
-
-int IGRAPHICS_ClearRect(IGraphics *g, const AEERect *rc)
-{
-	int x = rc->x + g->tx, y = rc->y + g->ty;
-	if (!g->dst)
-		return EFAILED;
-	for (int j = y; j < y + rc->dy; j++)
-		g_hspan(g, x, x + rc->dx - 1, j, g->background);
-	return SUCCESS;
-}
+int IGRAPHICS_DrawLine(IGraphics *g,const AEELine *r) { return graphicsCommand(g,5,r->sx,r->sy,r->ex,r->ey); }
+int IGRAPHICS_DrawRect(IGraphics *g,const AEERect *r) { return graphicsCommand(g,6,r->x,r->y,r->dx,r->dy); }
+int IGRAPHICS_DrawCircle(IGraphics *g,const AEECircle *r) { return graphicsCommand(g,7,r->cx,r->cy,r->r,0); }
+int IGRAPHICS_ClearRect(IGraphics *g,const AEERect *r) { return graphicsCommand(g,8,r->x,r->y,r->dx,r->dy); }
 
 void IGRAPHICS_Update(IGraphics *g) { (void)g; IDISPLAY_Update(); }
 
@@ -582,7 +422,12 @@ int ISHELL_LoadResString(int resId, char *buf, int bufSize)
 	int n;
 	if (bufSize <= 0)
 		return 0;
-	n = trap_ResString(resId, buf, bufSize);
+	{
+        char key[64]; const char *text;
+        snprintf(key,sizeof(key),"bar.string.%d",resId); text=Loc_Get(key);
+        if(text) { n=(int)strlen(text);if(n>=bufSize)n=bufSize-1;memcpy(buf,text,n);buf[n]=0;return n; }
+    }
+    n = trap_ResString(resId, buf, bufSize);
 	return n < 0 ? 0 : n;
 }
 
@@ -607,6 +452,7 @@ const uint8_t *Brew_loadResource(int resId, size_t *size)
 		free(d);
 		return NULL;
 	}
+	Loc_Resource(resId, &d, &n);
 	if (cacheCount == cacheCap) {
 		int cap = cacheCap ? cacheCap * 2 : 64;
 		ResCache *nc = realloc(cache, (size_t)cap * sizeof(*nc));
@@ -694,4 +540,16 @@ void Brew_shutdown(void)
 	}
 	quitRequested = 0;
 	displayDirty = 0;
+}
+
+void Brew_decodeBMP(const void *src,unsigned short *dst,const unsigned short *pal,int w,int h,int stride,int pitch,int bpp) {
+    oeConvert_t c;memset(&c,0,sizeof(c));c.count=w*h;c.width=w;c.height=h;c.srcPitch=stride;c.dstPitch=pitch;c.bpp=bpp;
+    trap_Convert(&c,src,dst,pal);
+}
+void Brew_expandIndexed(const void *src,unsigned short *dst,const unsigned short *pal,int count,int bpp,int wide) {
+    oeConvert_t c;memset(&c,0,sizeof(c));c.mode=wide?4:(bpp==4?2:1);c.count=count;c.bpp=bpp==4?4:8;
+    trap_Convert(&c,src,dst,pal);
+}
+void Brew_gray(unsigned short *pixels,int count) {
+    oeConvert_t c;memset(&c,0,sizeof(c));c.mode=3;c.count=count;trap_Convert(&c,NULL,pixels,NULL);
 }

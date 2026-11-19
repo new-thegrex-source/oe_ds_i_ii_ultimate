@@ -43,7 +43,7 @@ int Entity_sumTileEventOp2F(Entity *ent)
 	int ev = Render_findTileEvent(render, (spr->y >> 6) * 32 + (spr->x >> 6));
 	int sum = 0;
 
-	if (ev != 0) {
+	if (ev > 0 && ev < render->numTileEvents) {
 		render = ent->app->render;
 		uint32_t word = render->tileEvents[ev];
 		int first = (int)((word & 0xfffff) >> 9);	/* (DS: 11 bits from bit 9) */
@@ -478,6 +478,7 @@ void Entity_initFirePit(Entity *entity)
 	}
 
 	int ev = Render_findTileEvent(render, tile);
+    if(ev<0 || ev>=render->numTileEvents)return;
 	Applet *app = entity->app;
 	render = app->render;
 	uint32_t word = render->tileEvents[ev];

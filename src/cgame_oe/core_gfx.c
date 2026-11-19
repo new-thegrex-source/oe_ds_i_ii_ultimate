@@ -213,14 +213,7 @@ void Image_load(Applet *app, int resId, int transparent, void *image)
 		goto out;
 	}
 	bitmap = img->bitmap;
-	for (int y = 0; y < height; y++) {
-		const uint8_t *row = bmp + pixelOfs + srcStride * (height - 1 - y);
-		uint16_t *dst = bitmap->px + y * bitmap->pitch;
-		for (int x = 0; x < width; x++) {
-			int idx = bpp == 8 ? row[x] : (x & 1 ? row[x >> 1] & 0x0f : row[x >> 1] >> 4);
-			dst[x] = palette[idx];
-		}
-	}
+	Brew_decodeBMP(bmp+pixelOfs,bitmap->px,palette,width,height,srcStride,bitmap->pitch,bpp);
 	InputStream_close(&res);
 	Brew_hdBitmap(resId, bitmap);   /* port: a mod's picture (or the id Tech 3 font) in its place */
 

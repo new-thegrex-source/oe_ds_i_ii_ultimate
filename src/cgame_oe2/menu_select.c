@@ -214,6 +214,8 @@ static int selectOptions(Menu *menus, int item)
 	if (item == 0)
 		return ms->backMenu;
 
+	if (ms->menu == 0x11 && item == ms->numItems - 1) return 80;
+
 	/* port: the engine's settings after the game's rows (cgame_common/oe_options.c) */
 	if (item >= (cv->exclusiveFeedback == 0 ? 4 : 3)) {
 		int row = item - (cv->exclusiveFeedback == 0 ? 4 : 3);
@@ -748,7 +750,11 @@ int Menus_select(Menu *menus, int menuId, int item)
 		}
 		return 0x12;
 
-	case 3:
+	case 80:
+        if(item==3) return 0x11;
+        if(item>=0 && item<3) trap_Exec(item==0 ? "oe_language bar\n" : item==1 ? "oe_language en-US\n" : "oe_language ru-RU\n");
+        return -1;
+    case 3:
 		return selectMainMenu(menus, item);
 	case 4:
 		return selectHelpMenu(item);

@@ -202,3 +202,35 @@ In `C:\Experements\OE_NDS_RE\scripts`:
 - The header's save key and unknown byte, node args a/b/c/d in detail, and the meaning of the emitter types.
 - What decides a monster's facing and animation (the entity state of `Render_drawSprite`).
 - The translucent formats (1, 6) are decoded, but their alpha has not yet been checked against the game's output.
+
+
+## Converted BREW geometry
+
+`oe_useDSmapsOverBREW 1` selects `maps/map_brew<resource>.bsp` and the
+corresponding GX `.lz` display list from `oe/oepak1.pk3` or
+`oe2/oe2pak1.pk3`. Set it to `0` to use the original BREW geometry.
+Generate both archives with `python tools/convert_brew_ds_maps.py` using
+owned BAR files and the installed wall texture replacements in OE_Release.
+
+These are render-only DS containers. BREW scripts, actors, doors, animated
+walls, dual-material walls, floors and ceilings remain controlled by their
+original game module. The archives do not replace Nintendo DS ROM gameplay
+maps. Static geometry has no baked DS lighting and uses installed HD wall
+replacements where available.
+
+`oe_brewdscheck` validates every converted map through the native loader.
+`python tests/converted_maps_smoke.py` checks all 25 maps and exercises
+switching rendering paths in both games with an isolated home directory.
+Set `OE_TEST_RELEASE` to use another directory containing the original assets.
+
+## DS HD texture overrides
+
+Place `DSTEXELS.txt` in the game directory or a PK3, with one texture/palette
+pair per line, for example `TEX9_PAL8=Textures/DS_HD/tex0009_pal008.png`.
+IDs are the decimal texture and palette IDs from the DS export manifest;
+leading zeroes are allowed. Comments and last-entry precedence work like
+BREW's `WTEXELS.txt`. Missing images fall back to the original ROM texture.
+Use top-down exported PNG orientation and preserve the source aspect ratio.
+The client handles DS row orientation, hardware padding and mirrored repeat.
+Alpha is retained. Maps and ROM texels are not modified. `fs_usepk3` changes
+reload the overrides and refresh both static and animated DS materials.

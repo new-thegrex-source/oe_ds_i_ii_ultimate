@@ -3,8 +3,10 @@
 
 /*
  * Hardware rendering, game module side (shared by both games; see oe_public.h).
- * The game's renderer keeps drawing as before and, while Hw_enabled(), also
- * reports what it draws: each game's render code calls Hw_beginScene at the
+ * In hardware mode the native renderer draws the 3D scene. The game still
+ * calculates the column visibility used by gameplay and the automap; fast
+ * pass suppresses its pixel spans without bypassing these calculations.
+ * Each game's render code calls Hw_beginScene at the
  * start of a frame, adds quads, and Hw_endScene when its 3D view is complete
  * (before the weapon and the 2D are drawn over it); the scene goes to the
  * engine with the next presented frame (Hw_flush). Textures get numbers from

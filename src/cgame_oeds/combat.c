@@ -840,7 +840,9 @@ int EntityDef_startup(EntityDefManager *edm)
 		int monsterTile = Resource_shiftShort(buf, &pos), itemTile = Resource_shiftShort(buf, &pos);
 		int icon = Resource_shiftShort(buf, &pos), name = Resource_shiftShort(buf, &pos);
 		int longName = Resource_shiftShort(buf, &pos), description = Resource_shiftShort(buf, &pos);
-		def->tileIndex = (int16_t)(monsterTile ? monsterTile : itemTile);
+		/* DS EntityDef_lookup (ARM9 0x0202dc70) compares only the
+         * first u16. The next fields do not supply a fallback map tile. */
+        def->tileIndex = (int16_t)monsterTile;
 		def->icon = (uint8_t)icon;
 		def->name = dupString(DsStrings_get("EntityStrings", name));
 		def->longName = dupString(longName ? DsStrings_get("EntityStrings", longName) : def->name);

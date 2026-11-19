@@ -1839,8 +1839,8 @@ void RE_LoadWorldMap( const char *name ) {
 	fileBase = (byte *)header;
 
 	i = LittleLong (header->version);
-	if ( i != BSP_VERSION ) {
-		ri.Error (ERR_DROP, "RE_LoadWorldMap: %s has wrong version number (%i should be %i)", 
+	if ( i != BSP_VERSION && i != BSP_VERSION_RTCW ) {
+		ri.Error (ERR_DROP, "RE_LoadWorldMap: %s has unsupported version number (%i; supported: %i and 47)", 
 			name, i, BSP_VERSION);
 	}
 

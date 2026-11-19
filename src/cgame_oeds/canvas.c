@@ -14,6 +14,7 @@
 #include "oe_vm.h"
 #include "game.h"
 #include "ds_local.h"
+#include "ds_ui.h"
 
 /* ---- strings in the executable's data area (read from the user's .mod) ---- */
 #define MOD_STR_INSUFFICIENT_SPACE 0x2d258u
@@ -895,8 +896,14 @@ int Canvas_loadMedia(Canvas *canvas)
 	/* the loading screen, in the map's intro colour */
 	Gfx_setColor(canvas->app, (int)canvas->render->introColor);
 	Gfx_fillRect(canvas->app, 0, 0, canvas->viewW, canvas->viewH);
-	Canvas_drawString(canvas, modStr(MOD_STR_LOADING), canvas->viewCenterX, canvas->viewCenterY - 0x30, 0x11, 0);
-	Canvas_drawString(canvas, canvas->render->mapName, canvas->viewCenterX, canvas->viewCenterY - 0x24, 0x11, 0);
+	if (DsMap_name(canvas->mapId)) {
+		DsUi_drawLoading(canvas, canvas->mapId);
+		Canvas_drawString(canvas, modStr(MOD_STR_LOADING), canvas->viewCenterX, canvas->viewCenterY + 0x50, 0x11, 0);
+		Canvas_drawString(canvas, canvas->render->mapName, canvas->viewCenterX, canvas->viewCenterY + 0x5c, 0x11, 0);
+	} else {
+		Canvas_drawString(canvas, modStr(MOD_STR_LOADING), canvas->viewCenterX, canvas->viewCenterY - 0x30, 0x11, 0);
+		Canvas_drawString(canvas, canvas->render->mapName, canvas->viewCenterX, canvas->viewCenterY - 0x24, 0x11, 0);
+	}
 	if (game->isSaved)
 		status = modStr(MOD_STR_GAME_SAVED);
 	else if (game->isLoaded)

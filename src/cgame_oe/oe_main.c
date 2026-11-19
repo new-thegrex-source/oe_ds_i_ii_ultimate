@@ -203,7 +203,12 @@ int OeGame_consoleCommand(void)
 	if (!app)
 		return 0;
 	trap_Argv(0, cmd, sizeof(cmd));
-	if (!strcmp(cmd, "pipestatus")) {
+	if(!strcmp(cmd,"oe_test_start")) {
+        g_app->canvas->skipIntro=1;Menu_startGame(g_app->menu,1);
+    } else if (!strcmp(cmd,"oe_test_fade")) {
+        Canvas *c=g_app->canvas;c->fadeStart=g_app->tickTime;c->fadeDuration=1000;c->fadeDir=1;
+        Canvas_setState(c,0x15); /* timed fade-in, returning to gameplay */
+    } else if (!strcmp(cmd, "pipestatus")) {
 		pipe_status(argi(1));
 	} else if (!strcmp(cmd, "god")) {
 		g_app->player->god = 1;

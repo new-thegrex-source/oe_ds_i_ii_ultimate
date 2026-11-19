@@ -1,0 +1,27 @@
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+<ItemGroup Label="ProjectConfigurations">
+<ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+<ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+</ItemGroup>
+<PropertyGroup><WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion></PropertyGroup>
+<Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+<PropertyGroup><ConfigurationType>DynamicLibrary</ConfigurationType><PlatformToolset>v143</PlatformToolset></PropertyGroup>
+<Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+<Import Project="oe.props" />
+<PropertyGroup>
+<OutDir>$(OeRoot)build\$(ModName)\</OutDir>
+<IntDir>$(OeRoot)build\obj\$(Configuration)\mods\$(ModName)\$(ModModule)\</IntDir>
+<TargetName>$(ModModule)x86_64</TargetName>
+</PropertyGroup>
+<ItemDefinitionGroup Condition="'$(ModModule)'=='game'">
+<ClCompile><PreprocessorDefinitions>MOD_GAME;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+</ItemDefinitionGroup>
+<ItemDefinitionGroup Condition="'$(ModModule)'=='cgame'">
+<ClCompile><PreprocessorDefinitions>MOD_CGAME;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+</ItemDefinitionGroup>
+<ItemGroup>
+<ClCompile Include="..\src\mods\$(ModName)\$(ModModule)\main.c" />
+<ClCompile Include="..\src\mods\common\syscalls.c" />
+</ItemGroup>
+<Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

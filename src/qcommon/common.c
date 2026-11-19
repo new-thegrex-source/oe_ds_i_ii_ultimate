@@ -21,7 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
 */
 // common.c -- misc functions used by the engine
-// oe-client: no server, network, cinematics or sound system; the main loop
+// OE client and restored id Tech 3 server; the main loop
 // runs the game module's timer (src/oe/oe_host.c) and the client's screen.
 
 #include "q_shared.h"
@@ -284,6 +284,8 @@ void QDECL Com_Error( int code, const char *fmt, ... ) {
 		Cvar_Set("com_errorMessage", com_errorMessage);
 
 	if ( code != ERR_FATAL ) {
+		CL_ModError();
+		if (com_sv_running) SV_Shutdown("Server error");
 		// the game module failed: drop it and leave the console open with the message
 		Com_Printf ("********************\nERROR: %s\n********************\n", com_errorMessage);
 		CL_UIError();
@@ -292,6 +294,8 @@ void QDECL Com_Error( int code, const char *fmt, ... ) {
 		com_errorEntered = qfalse;
 		longjmp (abortframe, -1);
 	} else {
+		if (com_sv_running) SV_Shutdown("Fatal error");
+		CL_ModError();
 		OE_Shutdown();
 		CL_Shutdown ();
 	}
@@ -315,7 +319,8 @@ void Com_Quit_f( void ) {
 	// don't try to shutdown if we are in a recursive error
 	char *p = Cmd_Args( );
 	if ( !com_errorEntered ) {
-		(void)p;
+		if (com_sv_running) SV_Shutdown(p[0] ? p : "Server quit");
+		NET_Shutdown();
 		OE_Shutdown ();
 		CL_Shutdown ();
 		Com_Shutdown ();
@@ -2385,7 +2390,7 @@ void Com_Init( char *commandLine ) {
 	FS_CheckUsePk3();
 
   // get dedicated here for proper hunk megs initialization
-#ifdef DEDICATED
+#if defined(DEDICATED) && !defined(OE_QA_HEADLESS)
 	com_dedicated = Cvar_Get ("dedicated", "1", CVAR_INIT);
 	Cvar_CheckRange( com_dedicated, 1, 2, qtrue );
 #else
@@ -2437,10 +2442,17 @@ void Com_Init( char *commandLine ) {
 	Sys_Init();
 
 	VM_Init();
+	Cvar_Get("vm_game", "0", CVAR_ARCHIVE);
+	cl_shownet = Cvar_Get("cl_shownet", "0", CVAR_TEMP);
+	NET_Init();
+	Netchan_Init(Com_Milliseconds() & 0xffff);
+	SV_Init();
 
 	com_dedicated->modified = qfalse;
-	CL_Init();
-	OE_Init();
+	if (!com_dedicated->integer) {
+		CL_Init();
+		OE_Init();
+	}
 
 	// set com_frameTime so that if a map is started on the
 	// command line it will still be able to count on com_frameTime
@@ -2453,7 +2465,11 @@ void Com_Init( char *commandLine ) {
 
 	// the phone switches on: the game module starts with the user's data; without fs_game the
 	// menus of the base folder (Tremulous' ui module, base/ui/main.menu) pick the game
-	if ( Cvar_VariableString( "fs_game" )[0] ) {
+	if (com_dedicated->integer || com_sv_running->integer) {
+		/* A server loads game, never the phone client module. */
+	} else if (Com_IsNetworkMod()) {
+		CL_ModStart();
+	} else if ( Cvar_VariableString( "fs_game" )[0] ) {
 		OE_StartOrDie();
 	} else {
 		OE_StartMenus();
@@ -2561,6 +2577,30 @@ void Com_Frame( void ) {
 	msec = com_frameTime - lastTime;
 	lastTime = com_frameTime;
 	Cbuf_Execute ();
+	{
+		byte data[MAX_MSGLEN];
+		msg_t msg;
+		netadr_t from;
+		int packets = 0;
+		MSG_Init(&msg, data, sizeof(data));
+		NET_FlushPacketQueue();
+		while (packets++ < 256 && Sys_GetPacket(&from, &msg)) {
+			if (!CL_NetworkPacketEvent(from, &msg))
+				SV_PacketEvent(from, &msg);
+			MSG_Clear(&msg);
+		}
+		while (NET_GetLoopPacket(NS_SERVER, &from, &msg)) {
+			SV_PacketEvent(from, &msg);
+			MSG_Clear(&msg);
+		}
+		/* Loopback replies travel on the client side of the shared queue. */
+		while (NET_GetLoopPacket(NS_CLIENT, &from, &msg)) {
+			if (!CL_NetworkPacketEvent(from, &msg))
+				SV_PacketEvent(from, &msg);
+			MSG_Clear(&msg);
+		}
+	}
+	SV_Frame(msec);
 	if ( FS_CheckUsePk3() ) {
 		OE_FilesChanged();	// fs_usepk3 from the console: the overrides come and go with the .pk3 files
 	}
@@ -2759,7 +2799,6 @@ static qboolean Field_Complete( void )
 	return qfalse;
 }
 
-#ifndef DEDICATED
 /*
 ===============
 Field_CompleteKeyname
@@ -2775,7 +2814,6 @@ void Field_CompleteKeyname( void )
 	if( !Field_Complete( ) )
 		Key_KeynameCompletion( PrintMatches );
 }
-#endif
 
 /*
 ===============

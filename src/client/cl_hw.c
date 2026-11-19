@@ -22,6 +22,8 @@ version.
 // exactly what the game's own renderer drew there.
 
 #include "client.h"
+#include "../renderer/tr_oe_raster.h"
+#include "../sdl/sdl_gamepad.h"
 
 static cvar_t	*oe_renderer;		// 0 the game draws everything, 1 the 3D view on the GPU
 static cvar_t	*oe_hwFilter;		// 0 blocky texels (like the phone), 1 smooth
@@ -182,6 +184,7 @@ static void CL_HwUpload( hwTexture_t *t ) {
 /* the search path changed (fs_usepk3): upload the textures again, a mod's replacements may differ */
 void CL_HwTexturesChanged( void ) {
 	textureGen++;
+    CL_DsTexturesChanged();
 }
 
 byte *CL_LoadImageRGBA( const char *name, int *w, int *h ) {
@@ -284,6 +287,149 @@ static int			hwOverlayW, hwOverlayH, hwOverlayTexW, hwOverlayTexH;
 static qhandle_t	hwOverlayShader;
 static int			hwOverlayShaderGen;
 
+/* Deferred normal weapon sprites. Read/modify/write effects insert a barrier,
+ * which replays pending sprites into the legacy surface before that effect. */
+#define HW_GPU_SPRITES 32
+typedef struct {
+    oeHdSprite_t cmd;
+    unsigned short *dst;
+    const byte *rgba;
+    int w,h,tw,th;
+    qhandle_t shader;
+} hwGpuSprite_t;
+static hwGpuSprite_t gpuPending[HW_GPU_SPRITES],gpuShown[HW_GPU_SPRITES];
+static int gpuPendingCount,gpuShownCount,gpuQueuedTotal,gpuPresentedTotal,gpuFallbackTotal;
+static qboolean gpuSpriteBlocked;
+static int gpuSpriteEpoch=1;
+static cvar_t *oe_gpuWeapons;
+void CL_HwDiscardSprites(void) {
+    gpuPendingCount=gpuShownCount=0;gpuSpriteBlocked=qfalse;gpuSpriteEpoch++;
+}
+void CL_HwSpriteBarrier(void) {
+    int i;
+    if(!gpuPendingCount){gpuSpriteBlocked=qtrue;return;}
+    for(i=0;i<gpuPendingCount;i++) {
+        hwGpuSprite_t *p=&gpuPending[i];
+        {int start=Sys_Milliseconds();R_OE_HdSprite(&p->cmd,p->dst,p->rgba,p->w,p->h);
+        OE_RenderMetric(2,Sys_Milliseconds()-start);gpuFallbackTotal++;}
+    }
+    gpuPendingCount=0;gpuSpriteBlocked=qtrue;
+}
+/* Only destination-reading effects that touch a deferred sprite need its
+ * CPU pixels. Text elsewhere on the HUD must not force a weapon readback. */
+void CL_HwRasterBarrier(const oeRaster_t *c,unsigned short *dst) {
+    int i,left=c->dx*c->dstScale,top=c->dy*c->dstScale;
+    int right=left+c->w*c->dstScale,bottom=top+c->h*c->dstScale;
+    size_t first,last;
+    if(left<0)left=0;if(top<0)top=0;
+    if(right>c->dstW*c->dstScale)right=c->dstW*c->dstScale;
+    if(bottom>c->dstH*c->dstScale)bottom=c->dstH*c->dstScale;
+    if(right<=left||bottom<=top)return;
+    first=(size_t)dst+((size_t)top*c->dstPitch+left)*2;
+    last=(size_t)dst+((size_t)(bottom-1)*c->dstPitch+right)*2;
+    for(i=0;i<gpuPendingCount;i++) {
+        const hwGpuSprite_t *p=&gpuPending[i];const oeHdSprite_t *q=&p->cmd;
+        int l=q->x<0?0:q->x,t=q->y<0?0:q->y,r=q->x+q->drawW,b=q->y+q->drawH;
+        size_t a,z,offset;int bx,by;
+        if(r>q->width)r=q->width;if(b>q->height)b=q->height;
+        if(r<=l||b<=t)continue;
+        a=(size_t)p->dst+((size_t)t*q->pitch+l)*2;
+        z=(size_t)p->dst+((size_t)(b-1)*q->pitch+r)*2;
+        if(first>=z || a>=last)continue;
+        if(c->dstPitch!=q->pitch || (size_t)p->dst<(size_t)dst){CL_HwSpriteBarrier();return;}
+        offset=((size_t)p->dst-(size_t)dst)/2;bx=(int)(offset%c->dstPitch);by=(int)(offset/c->dstPitch);
+        if(bx+r>c->dstPitch || (left<bx+r && right>bx+l && top<by+b && bottom>by+t)) {
+            CL_HwSpriteBarrier();return;
+        }
+    }
+}
+void CL_HwSpriteSourceBarrier(const unsigned short *source,int pitch,int rows) {
+    size_t start=(size_t)source,end=start+(size_t)pitch*rows*2;int i;
+    for(i=0;i<gpuPendingCount;i++) {
+        const hwGpuSprite_t *p=&gpuPending[i];size_t a=(size_t)p->dst,b=a+(size_t)p->cmd.pitch*p->cmd.height*2;
+        if(start<b && a<end){CL_HwSpriteBarrier();break;}
+    }
+}
+qboolean CL_HwGpuSprite(const oeHdSprite_t *cmd,unsigned short *dst,const byte *rgba,int w,int h) {
+    typedef struct {int source,gen,stamp,w,h,tw,th;qhandle_t shader;} texture_t;
+    static texture_t textures[32];static int stamp;
+    texture_t *t;hwGpuSprite_t *p;int i,slot=0,gen=gpuSpriteEpoch;
+    const char *game=Cvar_VariableString("fs_game");
+    if(!oe_gpuWeapons || !oe_gpuWeapons->integer || !CL_HwAvailable() || gpuSpriteBlocked ||
+       (Q_stricmp(game,"oe")&&Q_stricmp(game,"oe2")))return qfalse;
+    if(gpuPendingCount==HW_GPU_SPRITES){CL_HwSpriteBarrier();return qfalse;}
+    for(i=0;i<32;i++) {
+        if(textures[i].source==cmd->source && textures[i].gen==gen){slot=i;break;}
+        if(textures[i].stamp<textures[slot].stamp)slot=i;
+    }
+    t=&textures[slot];
+    if(t->source!=cmd->source || t->gen!=gen || !t->shader) {
+        byte *pixels;int x,y;
+        memset(t,0,sizeof(*t));t->source=cmd->source;t->gen=gen;t->w=w;t->h=h;
+        for(t->tw=1;t->tw<w;t->tw<<=1){}for(t->th=1;t->th<h;t->th<<=1){}
+        pixels=calloc((size_t)t->tw*t->th,4);if(!pixels)return qfalse;
+        for(y=0;y<h;y++)for(x=0;x<w;x++) {
+            const byte *in=rgba+(y*w+x)*4;byte *out=pixels+(y*t->tw+x)*4;
+            memcpy(out,in,4);
+            if(in[0]==255 && in[1]==0 && in[2]==255)out[3]=0;
+            /* Bleed edge colours into transparent texels to avoid coloured
+             * fringes when the GPU interpolates the straight-alpha image. */
+            if(!out[3]) {
+                int xx,yy,found=0;
+                out[0]=out[1]=out[2]=0;
+                for(yy=y-2;yy<=y+2 && !found;yy++)for(xx=x-2;xx<=x+2;xx++) {
+                    const byte *n;
+                    if(xx<0||xx>=w||yy<0||yy>=h)continue;
+                    n=rgba+(yy*w+xx)*4;
+                    if(n[3] && !(n[0]==255&&n[1]==0&&n[2]==255)) {
+                        memcpy(out,n,3);found=1;break;
+                    }
+                }
+            }
+        }
+        t->shader=re.UpdateRawImage(va("*oe_gpu_weapon/%d",cmd->source),pixels,t->tw,t->th,qfalse);
+        free(pixels);if(!t->shader)return qfalse;
+    }
+    t->stamp=++stamp;p=&gpuPending[gpuPendingCount++];gpuQueuedTotal++;
+    p->cmd=*cmd;p->dst=dst;p->rgba=rgba;p->w=w;p->h=h;p->tw=t->tw;p->th=t->th;p->shader=t->shader;
+    return qtrue;
+}
+void CL_HwPrepareSprites(const unsigned short *screen,int width,int height,int pitch) {
+    int i;const oeHwScene_t *s=&hwPending.scene;
+    if(gpuPendingCount && (!hwPending.valid || s->rect[0]<0 || s->rect[1]<0 ||
+        s->rect[0]+s->rect[2]>width || s->rect[1]+s->rect[3]>height))CL_HwSpriteBarrier();
+    for(i=0;i<gpuPendingCount;i++) {
+        hwGpuSprite_t *p=&gpuPending[i];
+        if(p->cmd.width!=s->rect[2] || p->cmd.height!=s->rect[3] || p->cmd.pitch!=pitch ||
+           p->dst!=screen+s->rect[1]*pitch+s->rect[0]){CL_HwSpriteBarrier();break;}
+    }
+    gpuShownCount=gpuPendingCount;gpuPresentedTotal+=gpuShownCount;
+    memcpy(gpuShown,gpuPending,(size_t)gpuShownCount*sizeof(*gpuShown));
+    gpuPendingCount=0;gpuSpriteBlocked=qfalse;
+}
+static void CL_HwGpuStats_f(void) {
+    if(Cmd_Argc()>1 && !Q_stricmp(Cmd_Argv(1),"reset")){gpuQueuedTotal=gpuPresentedTotal=gpuFallbackTotal=0;return;}
+    Com_Printf("GPU weapon stats: queued %d, presented %d, CPU fallback %d\n",gpuQueuedTotal,gpuPresentedTotal,gpuFallbackTotal);
+}
+static void CL_HwDrawGpuSprites(float x,float y,float dw,float dh,int width,int height) {
+    int i;const oeHwScene_t *s=&hwShown.scene;
+    for(i=0;i<gpuShownCount;i++) {
+        const hwGpuSprite_t *p=&gpuShown[i];const oeHdSprite_t *c=&p->cmd;
+        int l=c->x<0?0:c->x,t=c->y<0?0:c->y;
+        int r=c->x+c->drawW,b=c->y+c->drawH;
+        float u1,u2,v1,v2;
+        if(r>c->width)r=c->width;if(b>c->height)b=c->height;
+        if(r<=l||b<=t)continue;
+        u1=(float)(l-c->x)/c->drawW;u2=(float)(r-c->x)/c->drawW;
+        if(c->flip){u1=1-u1;u2=1-u2;}
+        u1*= (float)p->w/p->tw;u2*= (float)p->w/p->tw;
+        v1=(float)(t-c->y)/c->drawH*p->h/p->th;v2=(float)(b-c->y)/c->drawH*p->h/p->th;
+        re.SetColor(NULL);
+        re.DrawStretchPic(x+(s->rect[0]+l)*dw/width,y+(s->rect[1]+t)*dh/height,
+            (r-l)*dw/width,(b-t)*dh/height,u1,v1,u2,v2,p->shader);
+    }
+}
+
 static void CL_HwGameStopped( void );
 static float CL_HwViewPitch( void );
 
@@ -295,6 +441,7 @@ qboolean CL_HwAvailable( void ) {
 
 void CL_HwReset( void ) {
 	int i;
+    CL_HwDiscardSprites();
 	for ( i = 0; i < OE_HW_MAX_TEXTURES; i++ ) {
 		if ( hwTextures[i].desc.id ) {
 			CL_HwFreeTexture( &hwTextures[i] );
@@ -352,7 +499,7 @@ void CL_HwScene( const oeHwScene_t *scene, const oeHwQuad_t *quads, const short 
 }
 
 void CL_HwScreen( const unsigned short *px, int w, int h, int pitch ) {
-	int x, y, tw, th;
+	int tw, th,profileStart=Sys_Milliseconds();
 	const oeHwScene_t *s;
 
 	if ( !CL_HwAvailable() ) {
@@ -379,25 +526,14 @@ void CL_HwScreen( const unsigned short *px, int w, int h, int pitch ) {
 		hwOverlay = calloc( hwOverlaySize, 1 );	// (an HD screen's is tens of MB)
 	}
 	s = &hwShown.scene;
-	for ( y = 0; y < h; y++ ) {
-		const unsigned short *src = px + y * pitch;
-		byte *out = hwOverlay + y * tw * 4;
-		qboolean inRow = hwShown.valid && y >= s->rect[1] && y < s->rect[1] + s->rect[3];
-		const unsigned short *snap = inRow ? hwShown.snapshot + ( y - s->rect[1] ) * s->rect[2] - s->rect[0] : NULL;
-		for ( x = 0; x < w; x++, out += 4 ) {
-			unsigned c = src[x];
-			out[0] = (byte)( ( ( c >> 11 ) & 31 ) * 255 / 31 );
-			out[1] = (byte)( ( ( c >> 5 ) & 63 ) * 255 / 63 );
-			out[2] = (byte)( ( c & 31 ) * 255 / 31 );
-			out[3] = ( snap && x >= s->rect[0] && x < s->rect[0] + s->rect[2] && snap[x] == c ) ? 0 : 255;
-		}
-	}
+    R_OE_OverlayRGBA(hwOverlay,tw,px,w,h,pitch,hwShown.valid?hwShown.snapshot:NULL,hwShown.valid?s->rect:NULL);
 	hwOverlayW = w;
 	hwOverlayH = h;
 	hwOverlayTexW = tw;
 	hwOverlayTexH = th;
 	hwOverlayValid = qtrue;
 	hwOverlayDirty = qtrue;	// uploaded when drawn
+	OE_RenderMetric(1,Sys_Milliseconds()-profileStart);
 }
 
 /* game world (16.16, y south) -> Quake 3 world (y north) */
@@ -435,10 +571,13 @@ static void CL_HwViewRect( refdef_t *rd, const oeHwScene_t *s, float sx, float s
 
 /* the polygons of the shown frame's 3D view into a new scene, seen along axis (Orcs & Elves DS:
  * the cartridge's map and the module's sprites, cl_dsmap.c) */
+static float CL_HwViewYaw(float base);
 static void CL_HwAddScene( vec3_t axis[3] ) {
 	const oeHwScene_t *s = &hwShown.scene;
 	polyVert_t	v[4];
 	int			i, k, fade;
+    qboolean converted;
+    qboolean modelOverrides;
 
 	re.ClearScene();
 	if ( CL_DsModuleMapActive() ) {
@@ -446,9 +585,16 @@ static void CL_HwAddScene( vec3_t axis[3] ) {
 		return;
 	}
 	fade = s->fade < 0 ? 0 : s->fade > 255 ? 255 : s->fade;
+    converted=CL_BrewDsActive();
+    if(converted)CL_BrewDsAddScene(fade);
+    modelOverrides = CL_DsModelOverridesActive();
 
 	for ( i = 0; i < s->numQuads; i++ ) {
 		const oeHwQuad_t *q = &hwShown.quads[i];
+		if ( modelOverrides && q->tex > 0 && q->tex < OE_HW_MAX_TEXTURES &&
+			CL_DsModelOverrideQuad( hwTextures[q->tex].desc.source, q, axis, fade ) ) continue;
+        if(converted && q->tex>0 && q->tex<OE_HW_MAX_TEXTURES &&
+           ((hwTextures[q->tex].desc.source>>24)&255)==OE_HWSRC_WALL && CL_BrewDsStaticQuad(q,hwTextures[q->tex].desc.source))continue;
 		qhandle_t sh = CL_HwShader( q->tex, q->blend );
 		int alpha = q->blend == OE_HWB_ALPHA || q->blend == OE_HWB_ADD ? q->alpha : 255;
 		if ( !sh ) {
@@ -499,7 +645,7 @@ static void CL_HwDrawScene( float sx, float sy, float scale ) {
 	rd.vieworg[0] = s->viewX / 65536.0f;
 	rd.vieworg[1] = -s->viewY / 65536.0f;
 	rd.vieworg[2] = s->viewZ / 65536.0f;
-	CL_HwViewAxis( s->angle * ( 360.0f / 1024.0f ), CL_HwViewPitch(), rd.viewaxis );
+	CL_HwViewAxis( CL_HwViewYaw(s->angle * (360.0f / 1024.0f)), CL_HwViewPitch(), rd.viewaxis );
 	{
 		static int traceFrames;
 		if ( Cvar_VariableIntegerValue( "oe_dsTrace" ) && ( traceFrames++ % 60 ) == 0 ) {
@@ -564,6 +710,11 @@ static int		fcLastTime;
 static q3Mode_t	fcReturnMode;		// back to this when it ends
 static cvar_t	*oe_freecamSpeed;	// units per second (Shift: twice)
 static cvar_t	*oe_freecamSensitivity;	// like Quake 3's sensitivity (degrees per count: 0.022 times it)
+static cvar_t	*oe_use_q3bsp_on_oe;
+static cvar_t	*oe_use_q3bsp_on_oe2;
+static cvar_t	*oe_use_q3bsp_on_oeds;
+static char		q3PendingGameMap[MAX_QPATH];
+static qboolean	q3AutoPlayover;
 
 static void CL_Q3PlayoverView( refdef_t *rd, float *yawOut );
 
@@ -647,6 +798,41 @@ static void CL_Q3StartPlayover( void ) {
 	q3Mode = Q3_PLAYOVER;
 	poAnchored = qfalse;	// at the game's next frame with a 3D view
 	Com_Printf( "oe_playover: the game's steps on %s\n", q3MapName );
+}
+
+/* The original cgame still owns map state and gameplay. This only switches
+ * the 3D view drawn inside its existing viewport to a converted IBSP map. */
+void CL_HwSelectGameBSP( const char *name ) {
+	if ( !name || !name[0] ) {
+		q3PendingGameMap[0] = 0;
+		return;
+	}
+	Q_strncpyz( q3PendingGameMap, name, sizeof( q3PendingGameMap ) );
+}
+
+static qboolean CL_HwGameBSPEnabled( void ) {
+	const char *game = Cvar_VariableString( "fs_game" );
+	if ( !Q_stricmp( game, "oe" ) ) return oe_use_q3bsp_on_oe && oe_use_q3bsp_on_oe->integer;
+	if ( !Q_stricmp( game, "oe2" ) ) return oe_use_q3bsp_on_oe2 && oe_use_q3bsp_on_oe2->integer;
+	if ( !Q_stricmp( game, "oeds" ) ) return oe_use_q3bsp_on_oeds && oe_use_q3bsp_on_oeds->integer;
+	return qfalse;
+}
+
+static void CL_HwApplyGameBSP( void ) {
+	if ( !CL_HwGameBSPEnabled() ) {
+		if ( q3AutoPlayover && q3Mode == Q3_PLAYOVER ) q3Mode = Q3_NONE;
+		q3AutoPlayover = qfalse;
+		return;
+	}
+	if ( !q3PendingGameMap[0] ) return;
+	if ( CL_Q3LoadMap( q3PendingGameMap ) ) {
+		CL_Q3StartPlayover();
+		q3AutoPlayover = qtrue;
+	} else {
+		Com_Printf( "Converted game BSP unavailable; keeping the original Orcs & Elves view.\n" );
+		q3AutoPlayover = qfalse;
+	}
+	q3PendingGameMap[0] = 0;
 }
 
 static void CL_FreecamBegin( q3Mode_t mode, const char *over ) {
@@ -859,6 +1045,7 @@ qboolean CL_FreePlayActive( void ) {
 
 int CL_FreeMove( oeFreeMove_t *move ) {
 	static int lastTime;
+	float pad[4];
 	float dt = ( cls.realtime - lastTime ) * 0.001f;
 	int mode = oe_moveMode->integer;
 
@@ -884,9 +1071,17 @@ int CL_FreeMove( oeFreeMove_t *move ) {
 		dt = dt < 0 ? 0 : 0.1f;
 	}
 	if ( !( Key_GetCatcher() & KEYCATCH_CONSOLE ) ) {
+		IN_GamepadGetAxes(pad);
 		move->forward = (int)( 256 * ( FC_KEY( 'w', K_UPARROW ) - FC_KEY( 's', K_DOWNARROW ) ) );
 		move->side = (int)( 256 * ( FC_KEY( 'd', 'd' ) - FC_KEY( 'a', 'a' ) ) );
 		fpYaw += 150.0f * dt * ( FC_KEY( K_LEFTARROW, K_LEFTARROW ) - FC_KEY( K_RIGHTARROW, K_RIGHTARROW ) );
+		move->forward += (int)(pad[1]*256);
+		move->side += (int)(pad[0]*256);
+		if(move->forward>256)move->forward=256;if(move->forward < -256)move->forward=-256;
+		if(move->side>256)move->side=256;if(move->side < -256)move->side=-256;
+		fpYaw -= pad[2]*150.0f*dt;
+		fpPitch += pad[3]*90.0f*dt;
+		if(fpPitch>60)fpPitch=60;if(fpPitch < -60)fpPitch=-60;
 	}
 	move->yaw = (int)( fpYaw * ( 1024.0f * 64.0f / 360.0f ) );
 	fpYaw -= move->yaw * ( 360.0f / ( 1024.0f * 64.0f ) );	// keep the remainder
@@ -927,6 +1122,10 @@ void CL_HwFreecamMouse( int dx, int dy ) {
 	fcYaw = AngleNormalize360( fcYaw );
 }
 
+/* Present pending mouse input between simulation ticks (OE2 ticks at 25 Hz). */
+static float CL_HwViewYaw(float base) {
+    return base + (CL_FreePlayActive() ? fpYaw : 0);
+}
 /* the pitch of the game's view on the GPU */
 static float CL_HwViewPitch( void ) {
 	return CL_FreePlayActive() ? fpPitch : 0;
@@ -1005,6 +1204,7 @@ DRAWING
 /* the phone screen at (x, y) size (dw, dh): qtrue if drawn here (the 3D view and the 2D on top) */
 qboolean CL_HwDraw( float x, float y, float dw, float dh ) {
 	int w, h, texW, texH, version;
+	CL_HwApplyGameBSP();
 
 	if ( !CL_HwAvailable() || !hwOverlayValid || !OE_ScreenImage( &w, &h, &texW, &texH, &version ) ||
 		w != hwOverlayW || h != hwOverlayH ) {
@@ -1027,20 +1227,27 @@ qboolean CL_HwDraw( float x, float y, float dw, float dh ) {
 			CL_HwDrawScene( x, y, dw / w );
 		}
 	}
+	if(hwShown.valid)CL_HwDrawGpuSprites(x,y,dw,dh,w,h);
 	re.DrawStretchPic( x, y, dw, dh, 0, 0, (float)w / hwOverlayTexW, (float)h / hwOverlayTexH, hwOverlayShader );
 	return qtrue;
 }
 
 void CL_HwRendererStarted( void ) {
+    CL_HwDiscardSprites();
 	rendererGen++;
 	hwOverlayShader = 0;
 	CL_DsRendererStarted();
 }
 
 void CL_HwInit( void ) {
+	Cmd_AddCommand("oe_gpuWeaponStats",CL_HwGpuStats_f);
+	oe_gpuWeapons = Cvar_Get("oe_gpuWeapons","1",CVAR_ARCHIVE);
 	oe_renderer = Cvar_Get( "oe_renderer", "1", CVAR_ARCHIVE );	// read when a game starts
 	oe_hwFilter = Cvar_Get( "oe_hwFilter", "0", CVAR_ARCHIVE );
 	oe_playoverScale = Cvar_Get( "oe_playoverScale", "1", CVAR_ARCHIVE );
+	oe_use_q3bsp_on_oe = Cvar_Get( "oe_use_q3bsp_on_oe", "0", CVAR_ARCHIVE );
+	oe_use_q3bsp_on_oe2 = Cvar_Get( "oe_use_q3bsp_on_oe2", "0", CVAR_ARCHIVE );
+	oe_use_q3bsp_on_oeds = Cvar_Get( "oe_use_q3bsp_on_oeds", "0", CVAR_ARCHIVE );
 	oe_freecamSpeed = Cvar_Get( "oe_freecamSpeed", "320", CVAR_ARCHIVE );
 	oe_freecamSensitivity = Cvar_Get( "oe_freecamSensitivity", "5", CVAR_ARCHIVE );	// also free movement's mouse
 	oe_moveMode = Cvar_Get( "oe_moveMode", "0", CVAR_ARCHIVE );

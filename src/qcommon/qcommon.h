@@ -24,7 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #ifndef _QCOMMON_H_
 #define _QCOMMON_H_
 
-#include "../qcommon/qfiles.h"	// oe-client: no collision model (cm_public.h is gone with the server)
+#include "cm_public.h"
 
 //Ignore __attribute__ on non-gcc platforms
 #ifndef __GNUC__
@@ -957,6 +957,24 @@ void Key_WriteBindings( fileHandle_t f );
 // for writing the config files
 
 void Com_WriteConfiguration( void );
+extern cvar_t *cl_shownet;
+/* Restored id Tech 3 server interface. */
+void SV_Init(void);
+void SV_Shutdown(char *finalmsg);
+void SV_Frame(int msec);
+void SV_PacketEvent(netadr_t from, msg_t *msg);
+qboolean SV_GameCommand(void);
+void CL_MapLoading(void);
+void CL_ShutdownAll(void);
+void CL_Disconnect(qboolean showMainMenu);
+void CL_NetworkDisconnect(const char *reason);
+qboolean CL_NetworkPacketEvent(netadr_t from, msg_t *msg);
+qboolean Com_IsNetworkMod(void);
+void CL_ModStart(void);
+void CL_ModStop(void);
+void CL_ModError(void);
+int CL_DsUiImage(unsigned key,int shape,unsigned short *pixels,int maxPixels,int *info);
+
 
 /*
 ==============================================================
@@ -1121,5 +1139,9 @@ int		Parse_SourceFileAndLine(int handle, char *filename, int *line);
 #define DLF_NO_REDIRECT 2
 #define DLF_NO_UDP 4
 #define DLF_NO_DISCONNECT 8
+
+
+/* Orcs & Elves localization cvar invariant. */
+void Cvar_SyncLanguage(void);
 
 #endif // _QCOMMON_H_

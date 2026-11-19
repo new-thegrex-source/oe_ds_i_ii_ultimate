@@ -45,6 +45,10 @@ equ trap_ExportFile                 -39
 equ trap_DsFile                     -40
 equ trap_DsMap                      -41
 equ trap_DsSprites                  -42
+equ trap_Pointer                    -43
+equ trap_DsUiImage                  -44
+equ trap_HdSprite                   -45
+equ trap_HwMap                      -46
 
 ; the C library functions the engine runs natively for the QVM
 equ memset                          -101
@@ -52,3 +56,12 @@ equ memcpy                          -102
 equ memmove                         -103
 equ sqrt                            -104
 equ sin                             -105
+
+equ trap_Raster                     -91
+
+equ trap_Span -92
+equ trap_Flat -93
+
+equ trap_Palette -94
+
+equ trap_Convert -95

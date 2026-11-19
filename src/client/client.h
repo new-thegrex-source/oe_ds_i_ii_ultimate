@@ -84,6 +84,20 @@ void		CL_ShutdownRef( void );
 void		CL_InitRef( void );
 qboolean	CL_GameVisible( void );
 void		CL_GameStopped( const char *reason );
+void		CL_NetworkInit( void );
+void		CL_NetworkShutdown( void );
+void		CL_NetworkFrame( int msec );
+qboolean	CL_NetworkPacketEvent( netadr_t from, msg_t *msg );
+void		CL_NetworkDisconnect( const char *reason );
+void		CL_NetworkMouseEvent( int dx, int dy );
+void		CL_ModCgameStart( int clientNum, int serverCommandSequence );
+void		CL_ModCgameFrame( int serverTime );
+int			CL_NetworkServerTime( void );
+void		CL_NetworkGetCurrentSnapshotNumber( int *messageNum, int *serverTime );
+qboolean	CL_NetworkGetSnapshot( int messageNum, void *snapshot, int snapshotSize );
+qboolean	CL_NetworkGetGameState( void *gameState, int gameStateSize );
+qboolean	CL_NetworkGetServerCommand( int sequence, char *text, int textSize );
+void		CL_NetworkSendClientCommand( const char *text );
 
 //
 // cl_keys
@@ -135,6 +149,7 @@ void		SCR_DrawSmallChar( int x, int y, int ch );
 void		CL_HwInit( void );
 void		CL_HwRendererStarted( void );
 void		CL_HwVidRestart( void );
+void		CL_HwSelectGameBSP( const char *name );
 qboolean	CL_HwDraw( float x, float y, float dw, float dh );
 qboolean	CL_HwWorldViewActive( void );	// oe_idtech3freecam: a Quake 3 map over the whole window
 void		CL_HwDsView( const vec3_t origin, float yaw, const char *map );	// the free camera over a DS map
@@ -148,9 +163,12 @@ qboolean	CL_FreePlayKey( int key, qboolean down );
 //
 // cl_dsmap: Orcs & Elves DS maps (rom.nds) on the GPU
 //
+void		CL_DsTexturesChanged( void );
 void		CL_DsInit( void );
 void		CL_DsRendererStarted( void );
 void		CL_DsAddScene( vec3_t viewAxis[3] );
+qboolean	CL_DsModelOverridesActive( void );
+qboolean	CL_DsModelOverrideQuad( int source, const oeHwQuad_t *quad, vec3_t viewAxis[3], int fade );
 qboolean	CL_DsWalking( void );					// oe_dsWalk: on the floor, against the walls
 qboolean	CL_DsModuleMapActive( void );			// the game module's 3D view shows a DS map
 void		CL_DsWalk( vec3_t origin, const vec3_t move );
@@ -167,6 +185,7 @@ void		CL_UIMousePosition( int x, int y );			// drawable pixels
 // sdl / sys
 //
 void		IN_Init( void );
+qboolean	IN_IsInitialized( void );
 void		IN_Frame( void );
 void		IN_PointerState( int *x, int *y, int *buttons );	// the mouse in window pixels, buttons 1 left 2 right
 void		IN_Shutdown( void );

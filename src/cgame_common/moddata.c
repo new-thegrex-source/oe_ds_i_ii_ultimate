@@ -4,6 +4,8 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+#include "localization_impl.h"
 
 ModData g_mod;
 
@@ -23,11 +25,13 @@ int ModData_load(ModData *m)
 		return -1;
 	}
 	m->size = (size_t)n;
+	Loc_Load();
 	return 0;
 }
 
 void ModData_close(ModData *m)
 {
+	Loc_Clear();
 	free(m->data);
 	memset(m, 0, sizeof(*m));
 }
@@ -59,7 +63,12 @@ int32_t ModData_s32(const ModData *m, uint32_t off) { return (int32_t)ModData_u3
 
 const char *ModData_str(const ModData *m, uint32_t off)
 {
+	char key[64];
+	const char *translated;
 	size_t i;
+	snprintf(key, sizeof(key), "mod.%08x", (unsigned)off);
+	translated = Loc_Get(key);
+	if (translated) return translated;
 	if (!in_range(m, off, 1))
 		return "";
 	for (i = off; i < m->size; i++)

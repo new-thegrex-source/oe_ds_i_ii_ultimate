@@ -123,12 +123,10 @@ void Hw_setRect(int x, int y, int w, int h)
 	if (Hw_fastPass() && Brew_screen() != NULL) {
 		/* the rect is in the screen's (device) pixels, like the 3D renderer's */
 		IBitmap *scr = Brew_screen();
-		int i, j;
-		for (j = y; j < y + h && j < scr->height * scr->scale; j++) {
-			unsigned short *p = scr->px + j * scr->pitch;
-			for (i = x; i < x + w && i < scr->width * scr->scale; i++)
-				p[i] = HW_KEY_COLOR;
-		}
+        oeRaster_t c;memset(&c,0,sizeof(c));
+        c.dstW=scr->width*scr->scale;c.dstH=scr->height*scr->scale;c.dstPitch=scr->pitch;c.dstScale=1;
+        c.dx=x;c.dy=y;c.w=w;c.h=h;c.color=HW_KEY_COLOR;
+        trap_Raster(&c,scr->px,NULL);
 	}
 }
 

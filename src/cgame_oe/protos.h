@@ -344,7 +344,6 @@ void Render_clearColumnZ(Render* render);                                       
 int Render_findTileEvent(Render* render, int tileIndex);                                  /* 0x000115a4 binary search of Render+0x1a938[count +0x1ad20] by (ev & 0x3ff); -1 if none (O&E II: 0x19c80) */
 int Render_beginLoadMapData(Render* render);                                              /* 0x00011898 parses .bsp body (nodes/lines/sprites/events/bytecode/strings/mapflags/flats), "MAX_MOVING_LINES"; then 0x1a088 shapes, 0x1afa8 texels (O&E II: 0x1a2a0) */
 void* Render_findLeaf(Render* render, int x, int y);                                      /* 0x00012b7c BSP descent from node 0 (Render+0x28, 0x1c each); coord<split -> hi16 child else lo16 */
-void Render_drawFlatSpan(Render* render, int x, int y, void* tex, int u, int v, int du, int dv, int count, int perTile);/* 0x00014790 64x64 RGB565 texels, per-32x32-tile texture table (O&E II: 0x1f00c, not unrolled here) */
 int Render_inSameLeaf(Render* render, int x1, int y1, int x2, int y2);                    /* 0x00014b44 Render_findLeaf(x1,y1) == Render_findLeaf(x2,y2) */
 void Render_linkMovable(Render* render, int idx, int x, int y);                           /* 0x000187cc ? walk BSP (nodes stride 0x1c: +0x30 split/type, +0x34 children) to leaf; push idx on leaf byte list (link bytes at +0x1a5f98+idx*8) */
 int Render_loadMappings(Render* render);                                                  /* 0x00019608 5007 mappings.bin: 6 int counts; wall/flat/sprite {ofs, pal<<8}; 3 short tables (O&E II/Doom RPG: Render_loadMappings) */
@@ -368,7 +367,6 @@ void Render_render(Render* render, int viewX, int viewY, int viewZ, int angle); 
 void Render_setBlendColors(Render* render, int a, int b);                                 /* 0x00025878 +0x193f64/+0x193f66 = 0x8bc8(a), 0x8bc8(b) (O&E II: Render_setBlendColors) */
 void* Render_setPalette(Render* render, int pal, int mode);                               /* 0x00025c58 builds Render+0x193cf0 (256 RGB565) from palette data Render+0x15f210+pal*2 with flags +0x193f14 (bit2 gray, bit3 brighten) and blend mode; stores span func ptr at Render+0 (O&E II: Render_setPalette) */
 void Render_setScreenRect(Render* render, short* rect);                                   /* 0x0002604c x,y,w,h -> +0x1f200,+0x1f204,+8,+0xc (h forced even); centers +0x10,+0x14; realloc column buffer +0x1f1ac (w*4) (O&E II: Render_setScreenRect) */
-void Render_drawFlatRow(Render* render, int x, int y, void* tex, int width, int perTile); /* 0x00026510 perspective floor/ceiling row: depth from row vs horizon (+0x1e12a/+0x1e12c heights), u/v from view matrix -> span 0x14790 (O&E II: Render_drawFlatRow; Doom RPG Render_spanPlane) */
 void Render_shutdown(Render* r);                                                          /* 0x00026de8 Render_unloadMap, free column buffer +0x1f1ac, Release IDIB +0x193f50 (O&E II: Render_shutdown) */
 int Render_startup(Render* r);                                                            /* 0x00029608 res 5002 sintable2.bin -> int[1024] at r+0x1e170; IDISPLAY_GetClipRect -> +0x193f48; IBITMAP_QueryInterface(app+0x78, AEECLSID_DIB 0x1001045) -> +0x193f50, needs nDepth 16 and scheme 15/16; 0x19ea0 (O&E II: Render_startup) */
 int Render_getShapeWidth(Render* r, int idx);                                             /* 0x00029f40 bitshape run widths (index Render+0x191814[idx*8], shorts at Render+0x11f210, terminator low byte 0x7f), rounded up to even (O&E II: Render_getShapeWidth) */
@@ -582,15 +580,6 @@ void Canvas_updateFacing(Canvas* cv);                                           
 void Canvas_updateMovement(Canvas* cv);                                                   /* 0x0002bc08 cinematic -> camera draw; else step pos(+0x1e4/+0x1e8/+0x1ec)/angle(+0x1f0) toward dest(+0x1f4/+0x1f8/+0x1fc/+0x208) by +0x240/+0x244 (x4/3 if Player+0x125); arrival 0x124ec, turn end 0x12578 (O&E II: Canvas_updateMovement) */
 
 /* ---- Pixel ---- */
-int Pixel_addQuarter(int dst, int src);                                                   /* 0x00005b60 RGB565 dst + src/4, saturating (blit mode 10) */
-int Pixel_addHalf(int dst, int src);                                                      /* 0x00005b94 dst + src/2 saturating (mode 9) */
-int Pixel_addThreeQuarter(int dst, int src);                                              /* 0x00005bc8 dst + src/2 + src/4 saturating (mode 8) */
-int Pixel_add(int dst, int src);                                                          /* 0x00005c0c dst + src saturating (mode 7) */
-int Pixel_blend25(int dst, int src);                                                      /* 0x00005c38 3/4 dst + 1/4 src (mode 4) */
-int Pixel_blend50(int dst, int src);                                                      /* 0x00005c58 dst/2 + src/2 (mode 5) */
-int Pixel_blend75(int dst, int src);                                                      /* 0x00005c68 1/4 dst + 3/4 src (mode 6) */
-int Pixel_replaceColor(int dst, int src, short* key);                                     /* 0x00005c8c src==key[0] ? key[1] : src (mode 0xe) */
-int Pixel_multiply(int dst, int src);                                                     /* 0x00005c98 per-channel multiply with round-up (mode 0xf) */
 
 /* ---- LerpSprite ---- */
 void LerpSprite_calcDist(LerpSprite* ls);                                                 /* 0x0000620c +0x1a = sqrt64((dx^2+dy^2)<<8)>>8, shorts +0xe/+0x10 -> +0x14/+0x16 (O&E II: LerpSprite_calcDist) */

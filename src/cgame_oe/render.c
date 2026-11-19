@@ -874,7 +874,7 @@ void Render_render(Render *render, int viewX, int viewY, int viewZ, int angle)
 
 	RenderHw_beginFrame(render);   /* port: the frame for the GPU as well (render_hw.c) */
 	Render_clearColumnZ(render);
-	if (!Hw_fastPass())   /* port: the GPU draws them */
+	if (!Hw_fastPass())
 		Render_drawFloorCeiling(render);
 	render->profFlats = (int32_t)GETUPTIMEMS();
 

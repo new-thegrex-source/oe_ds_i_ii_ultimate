@@ -19,6 +19,7 @@
  */
 
 #include <stdio.h>
+#include "ds_ui.h"
 
 #include "game.h"
 #include "ds_local.h"
@@ -1404,7 +1405,7 @@ static int dsCommand(Cmd *c)
 		return dsLerpToOpenTile(c);
 
 	case DS_OP_PLAYER75:		/* the player gets collectible arg - 1 (of 15) */
-		c->player->dsCollectibles |= 1u << ((c->u - 1) & 0xff);
+		if(c->u>=1&&c->u<=15)DsGallery_found(c->u-1);
 		return SCRIPT_DONE;
 
 	default:					/* 0x73: the state of an entry of a list the player keeps (+0x100) */

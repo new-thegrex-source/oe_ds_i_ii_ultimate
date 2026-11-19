@@ -5,6 +5,7 @@
  */
 
 #include "ui_local.h"
+#include "ds_ui.h"
 
 /* HUD strings */
 #define MOD_STR_MOOD          0x2e6f4u
@@ -289,6 +290,7 @@ void Hud_drawTopBar(Hud *hud)
 
 	Gfx_setColor(hud->app, UI_BLACK);
 	Gfx_fillRect(hud->app, 0, 0, hud->canvas->viewW, hud->topBarH);
+	if(!DsHud_style()){
 	Gfx_setColor(hud->app, (int)0xff88713eu);
 	Gfx_drawRect(hud->app, 0, 0, hud->canvas->viewW - 1, hud->topBarH - 1);
 	for (x = 0; x < hud->canvas->viewW; x += hud->barSegment.width)
@@ -309,6 +311,8 @@ void Hud_drawTopBar(Hud *hud)
 		Gfx_drawLine(hud->app, hud->topLeft.width, hud->topBarH + 1, midL, hud->topBarH + 1);
 		Gfx_drawLine(hud->app, midR, hud->topBarH + 1, cv->viewW - hud->topRight.width, hud->topBarH + 1);
 	}
+
+    }
 
 	if (hud->player->ring != 0) {
 		Canvas_drawImage(hud->canvas, &hud->ringBox, 0, hud->topBarH, 5, 0);
@@ -668,7 +672,7 @@ void Hud_draw(Hud *hud)
 
 	Hud_drawTopBar(hud);
 	Hud_drawOverlays(hud);
-	Hud_drawStatusBar(hud);
+	if(DsHud_style())DsHud_draw(hud);else Hud_drawStatusBar(hud);
 	if (t == 0)
 		return;
 	switch ((((uint32_t)(hud->app->gameTime - t) >> 9) + 1) % 5) {

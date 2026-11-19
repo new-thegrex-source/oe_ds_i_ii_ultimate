@@ -109,7 +109,21 @@ void trap_DsSprites(const oeDsSprite_t *sprites, int count)
 {
 	oe_syscall(OE_TRAP_DS_SPRITES, sprites, count);
 }
+int trap_HdSprite(const oeHdSprite_t *cmd,unsigned short *dst){return (int)oe_syscall(OE_TRAP_HD_SPRITE,cmd,dst);}
+void trap_HwMap(int resource){oe_syscall(OE_TRAP_HW_MAP,resource);}
+int trap_DsUiImage(unsigned key,int shape,unsigned short *pixels,int maxPixels,int *info) {
+    return (int)oe_syscall(OE_TRAP_DS_UI_IMAGE,key,shape,pixels,maxPixels,info);
+}
 int trap_Pointer(int *out, int want)
 {
 	return (int)oe_syscall(OE_TRAP_POINTER, out, want);
 }
+
+void trap_Raster(const oeRaster_t *cmd, unsigned short *dst, const unsigned short *src) { oe_syscall(OE_TRAP_RASTER, cmd, dst, src); }
+
+void trap_Span(const oeSpan_t *cmd,unsigned short *dst,const unsigned char *tex,const unsigned short *pal) { oe_syscall(OE_TRAP_SPAN,cmd,dst,tex,pal); }
+void trap_Flat(const oeFlat_t *cmd,unsigned short *dst,const void *tiles) { oe_syscall(OE_TRAP_FLAT,cmd,dst,tiles); }
+
+void trap_Palette(int game,const unsigned short *src,unsigned short *dst,int flags,int mode) { oe_syscall(OE_TRAP_PALETTE,game,src,dst,flags,mode); }
+
+void trap_Convert(const oeConvert_t *c,const void *src,unsigned short *dst,const unsigned short *pal) { oe_syscall(OE_TRAP_CONVERT,c,src,dst,pal); }

@@ -1,0 +1,11 @@
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="oe.vcxproj" />
+  <PropertyGroup>
+    <ProjectGuid>{0B3395C2-1AD5-4BE9-BF41-6AAB803E0676}</ProjectGuid>
+    <TargetName>oe-server</TargetName>
+    <LocalDebuggerCommandArguments>+set dedicated 1</LocalDebuggerCommandArguments>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile><PreprocessorDefinitions>DEDICATED;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
+</Project>

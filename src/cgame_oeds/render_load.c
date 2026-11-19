@@ -483,47 +483,15 @@ int Render_loadTexels(Render *render)
 		render->spriteTexelsSize += widths[i];
 	}
 
-	/* flats */
-	for (i = 0; i < render->numFlats; i++) {
-		const TexMap *fm = &render->flatMap[render->flatRemap[render->flatIds[i]]];
-		const uint16_t *pal = render->palettes + fm->palette;
-		int resId = (int16_t)(fm->ofs + RES_FLAT_BASE);
-		const uint8_t *src;
-		int format, n;
-
-		InputStream_ctor(&s, render->app, 1);
-		if (!Resource_open(&s, resId, 1)) {
-			App_setErrorCode(g_app, ERR_NORES);
-			free(widths);
-			InputStream_dtor(&s, 0);
-			return 0;
-		}
-		src = InputStream_getBuffer(&s);
-		format = *src++;
-		n = format == 4 ? 0x800 : 0x1000;
-		if (InputStream_getSize(&s) != n + 1) {
-			App_setErrorCode(g_app, ERR_TRUNCATED);
-			App_setErrorStr(render->app, modStr(MOD_STR_FLAT_TRUNCATED), fm->ofs + RES_FLAT_BASE,
-			                InputStream_getSize(&s), n + 1);
-			free(widths);
-			InputStream_dtor(&s, 0);
-			return 0;
-		}
-		Hw_noteSource(OE_HWSRC_FLAT, i, fm->ofs);
-		{
-			uint16_t *dst = render->flatTexels + i * 0x1000;
-			for (int k = 0; k < n; k++) {
-				if (format == 4) {
-					dst[k * 2] = pal[src[k] & 0xf];
-					dst[k * 2 + 1] = pal[src[k] >> 4];
-				} else {
-					dst[k] = pal[src[k]];
-				}
-			}
-		}
-		InputStream_close(&s);
-		InputStream_dtor(&s, 0);
-	}
+    /* DS planes come from Nitro geometry, not BREW flatRemap. The software
+     * snapshot only needs a valid backing plane for overlay composition. */
+    {
+        IBitmap bitmap;AEERect rectangle;
+        memset(&bitmap,0,sizeof(bitmap));bitmap.width=bitmap.height=bitmap.pitch=64;bitmap.scale=1;
+        rectangle.x=rectangle.y=0;rectangle.dx=rectangle.dy=64;
+        bitmap.px=render->flatTexels;IBITMAP_FillRect(&bitmap,&rectangle,render->floorColor,AEE_RO_COPY);
+        bitmap.px=render->flatTexels+4096;IBITMAP_FillRect(&bitmap,&rectangle,render->ceilColor,AEE_RO_COPY);
+    }
 
 	/* walls: textures sharing a source offset share texels */
 	prevSrc = -1;
@@ -1108,22 +1076,10 @@ int Render_beginLoadMapData(Render *render)
 	}
 	*pos += 0x200;
 
-	/* ---- flats: floor then ceiling, one flat id per tile, <= 8 distinct ---- */
-	render->numFlats = 0;
-	for (int layer = 0; layer < 2; layer++) {
-		for (int t = 0; t < 0x400; t++) {
-			int id = mapByte(render, buf);
-			int k;
-			for (k = 0; k < render->numFlats && render->flatIds[k] != id; k++)
-				;
-			if (k == render->numFlats) {
-				if (render->numFlats == MAX_FLATS)
-					goto fail;
-				render->flatIds[render->numFlats++] = id;
-			}
-			render->flatTile[layer * 0x400 + t] = render->flatTexels + k * 0x1000;
-		}
-	}
+    /* ARM9 Render_finishLoadMap stops after tile flags. Trailing bytes are
+     * not DS flat texture IDs and must never index the BREW mapping tables. */
+    render->numFlats=2;render->flatIds[0]=render->flatIds[1]=0;
+    for(i=0;i<1024;i++) { render->flatTile[i]=render->flatTexels;render->flatTile[1024+i]=render->flatTexels+4096; }
 	InputStream_close(&render->mapStream);
 	render->memMap = App_getMemUsed(render->app) + render->memMap - memStart;
 

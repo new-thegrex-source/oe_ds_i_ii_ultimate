@@ -603,16 +603,7 @@ int Render_loadTexels(Render *r)
 			r->curPalette = r->palettes + fm->palette;
 			Hw_noteSource(OE_HWSRC_FLAT, flatSlot[k], ofs);
 			if (ofs == prevOfs) {
-				int n = prevFmt == 4 ? 0x800 : 0x1000;
-				for (int i = 0; i < n; i++) {
-					int v = cache[i];
-					if (prevFmt == 4) {
-						dst[i * 2] = r->curPalette[v & 0xf];
-						dst[i * 2 + 1] = r->curPalette[(v >> 4) & 0xf];
-					} else {
-						dst[i] = r->curPalette[v];
-					}
-				}
+                Brew_expandIndexed(cache,dst,r->curPalette,4096,prevFmt,1);
 				continue;
 			}
 			prevOfs = ofs;
@@ -630,14 +621,10 @@ int Render_loadTexels(Render *r)
 					int v = Resource_bufferByte(buf, i);
 					int t = done + i;
 					cache[t] = (int16_t)v;
-					if (fmt == 4) {
-						dst[t * 2] = r->curPalette[v & 0xf];
-						dst[t * 2 + 1] = r->curPalette[(v >> 4) & 0xf];
-					} else {
-						dst[t] = r->curPalette[v];
-					}
+
 				}
 			}
+            Brew_expandIndexed(cache,dst,r->curPalette,4096,fmt,1);
 			pos = offs.data[ofs] + total + 1;
 		}
 	}
@@ -758,21 +745,10 @@ out_noarray:
 /* 0x0002b674  Front-end background map: every palette and flat to gray. */
 void Render_makeGrayscale(Render *r)
 {
-	for (int i = 0; i < r->numPalettes * 256; i++) {
-		unsigned c = r->palettes[i];
-		int g = (int)(((c & 0x7ff) >> 5) + ((c & 0xf800) >> 10) + (c & 0x1f) * 2) / 3;
-		r->palettes[i] = (uint16_t)(((g >> 1) << 11) | (g << 5) | (g >> 1));
-	}
-	for (int f = 0; f < r->numFlats; f++) {
-		for (int i = 0; i < 0x1000; i++) {
-			unsigned c = r->flats[f * 0x1000 + i];
-			int g = (int)(((c & 0x7ff) >> 5) + ((c & 0xf800) >> 10) + (c & 0x1f) * 2) / 3;
-			r->flats[f * 0x1000 + i] = (uint16_t)(((g >> 1) << 11) | (g << 5) | (g >> 1));
-		}
-	}
-	RenderHw_resetTextures(r);   /* port: the GPU's copies are stale */
+    Brew_gray(r->palettes,r->numPalettes*256);
+    Brew_gray(r->flats,r->numFlats*4096);
+    RenderHw_resetTextures(r);
 }
-
 /* 0x00007ca4  Opens map resource 1999+mapIdx and parses its 25-byte header.
  * Also loads the map's string group, the mappings and (once) the palettes. */
 int Render_beginLoadMap(Render *r, int mapIdx)

@@ -925,7 +925,7 @@ void Render_render(Render *render, int viewX, int viewY, int viewZ, int angle)
 	RenderHw_beginFrame(render);   /* port: the frame for the GPU as well (render_hw.c) */
 	Render_clearColumnDepth(render);
 	render->timeA4 = App_getUpTimeMS();
-	if (render->dbgSkipFlats == 0 && !Hw_fastPass())   /* port: the GPU draws them */
+	if (render->dbgSkipFlats == 0 && !Hw_fastPass())
 		Render_drawFloorCeiling(render);
 	render->time9c = App_getUpTimeMS();
 	if (render->dbgClearLineFlag != 0) {

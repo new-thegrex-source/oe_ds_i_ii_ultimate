@@ -1,3 +1,4 @@
+#include <stdio.h>
 /*
  * The applet: creation, subsystem startup, the BREW event handler and the
  * 15 ms tick, error reporting, statistics counters, the GETRAND pool, a few
@@ -556,6 +557,12 @@ void App_tick(Applet *app)
 	 * shows it on stderr and in the window title. */
 	for (int i = 0; i < (int)sizeof(title) - 1; i++)
 		title[i] = (char)ModData_u16(&g_mod, MOD_WSTR_APP_TITLE + 2u * (uint32_t)i);
+    {
+        char key[64];const char *text;
+        snprintf(key,sizeof(key),"mod.utf16.%08x",(unsigned)MOD_WSTR_APP_TITLE);
+        text=Loc_Get(key);
+        if(text) { strncpy(title,text,sizeof(title)-1);title[sizeof(title)-1]=0; }
+    }
 	title[sizeof(title) - 1] = '\0';
 	App_snprintf(msg, sizeof(msg), "%s (%d)", app->errorStr, app->errorCode);
 	memcpy(app->errorStr, msg, sizeof(app->errorStr));

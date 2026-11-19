@@ -150,7 +150,9 @@ void SoundMedia_dispatch(Sound *snd)
 int Sound_startup(Sound *snd)
 {
 	snd->app = g_app;
-	snd->enabled = 0;
+	/* The desktop port always has an audio device; start with sound enabled.
+	 * The in-game sound option can still turn it off (or switch to vibration). */
+	snd->enabled = 1;
 	snd->priority = 0;
 	snd->volume = 80;
 	snd->curChannel = 0;

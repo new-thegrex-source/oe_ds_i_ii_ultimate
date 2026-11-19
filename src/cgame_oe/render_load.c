@@ -1,3 +1,4 @@
+#include <stdio.h>
 /*
  * Render: startup/shutdown and everything that loads renderer data from the
  * .bar: sine table (5002), palettes (5005), texture mappings (5007),
@@ -509,14 +510,7 @@ int Render_loadTexels(Render *render)
 		Hw_noteSource(OE_HWSRC_FLAT, i, fm->ofs);
 		{
 			uint16_t *dst = render->flatTexels + i * 0x1000;
-			for (int k = 0; k < n; k++) {
-				if (format == 4) {
-					dst[k * 2] = pal[src[k] & 0xf];
-					dst[k * 2 + 1] = pal[src[k] >> 4];
-				} else {
-					dst[k] = pal[src[k]];
-				}
-			}
+            Brew_expandIndexed(src,dst,pal,4096,format,0);
 		}
 		InputStream_close(&s);
 		InputStream_dtor(&s, 0);
@@ -610,24 +604,10 @@ fail:
  * g = (2R + G + 2B) / 3 on the 5/6/5 channel values, out = 565(g/2, g, g/2). */
 void Render_makeGrayscale(Render *render)
 {
-	int count = render->numPalettes * 256;
-	int i;
-
-	for (i = 0; count - i != 0 && i <= count; i++) {
-		uint32_t c = render->palettes[i];
-		int g = (int)((c >> 11) * 2 + ((c & 0x7ff) >> 5) + (c & 0x1f) * 2) / 3;
-		render->palettes[i] = (uint16_t)((g << 5) | ((g >> 1) << 11) | (g >> 1));
-	}
-	for (i = 0; i < render->numFlats; i++) {
-		for (int k = 0; k < 0x1000; k++) {
-			uint32_t c = render->flatTexels[i * 0x1000 + k];
-			int g = (int)((c >> 11) * 2 + ((c & 0x7ff) >> 5) + (c & 0x1f) * 2) / 3;
-			render->flatTexels[i * 0x1000 + k] = (uint16_t)((g << 5) | ((g >> 1) << 11) | (g >> 1));
-		}
-	}
-	RenderHw_resetTextures(render);   /* port: the GPU's copies are stale */
+    Brew_gray(render->palettes,render->numPalettes*256);
+    Brew_gray(render->flatTexels,render->numFlats*4096);
+    RenderHw_resetTextures(render);
 }
-
 /* 0x000059b0 Open map resource `mapId` (whole file kept in Render.mapStream)
  * and parse its header: u8 version (7), int save key, char[16] name, floor and
  * ceiling colours (r, g, b), intro colour (r, g, b), u8, short spawn tile,
@@ -657,6 +637,11 @@ int Render_beginLoadMap(Render *render, short mapId)
 				;
 			memcpy(render->mapName, buf + render->mapPos, len);
 			render->mapName[len] = '\0';
+            {
+                char key[64];const char *text;
+                snprintf(key,sizeof(key),"map.%d.name",mapId);text=Loc_Get(key);
+                if(text) { strncpy(render->mapName,text,sizeof(render->mapName)-1);render->mapName[sizeof(render->mapName)-1]=0; }
+            }
 			render->mapPos += 0x10;
 			rr = mapByte(render, buf);
 			gg = mapByte(render, buf);
@@ -1064,7 +1049,17 @@ int Render_beginLoadMapData(Render *render)
 				strncpy(str, (const char *)buf + *pos, (size_t)len);
 			str[len > 0 ? len : 0] = '\0';
 			*pos += len;
-			render->numMapStrings++;
+            {
+                char key[64];const char *text;
+                snprintf(key,sizeof(key),"map.%d.%d",render->mapId,render->numMapStrings);
+                text=Loc_Get(key);
+                if(text) {
+                    char *copy=malloc(strlen(text)+1);
+                    if(!copy) goto fail;
+                    strcpy(copy,text);free(str);render->mapStrings[render->numMapStrings]=copy;
+                }
+            }
+            render->numMapStrings++;
 		}
 	}
 	render->memStrings = App_getMemUsed(render->app) - render->memStrings;

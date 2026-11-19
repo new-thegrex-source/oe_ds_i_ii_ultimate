@@ -27,6 +27,7 @@
 {
   assetGlobalDef
   {
+    cursor "ui/assets/3_cursor3"
     focusColor 1 1 1 1
     shadowColor 0 0 0 0.6
   }

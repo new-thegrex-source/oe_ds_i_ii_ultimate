@@ -9,8 +9,6 @@
 #include "../qcommon/qcommon.h"
 #include "../oe/oe_local.h"
 
-cvar_t *cl_shownet;
-
 void CL_InitKeyCommands( void ) {}
 void CL_Init( void ) { Cvar_Set( "cl_running", "1" ); }
 void CL_Shutdown( void ) { Cvar_Set( "cl_running", "0" ); }
@@ -57,3 +55,22 @@ void CL_UIStop( void ) {}
 qboolean CL_UIRunning( void ) { return qfalse; }
 void CL_UIError( void ) {}
 qboolean CL_UICommand( void ) { return qfalse; }
+void CL_ModStart(void) {}
+void CL_ModStop(void) {}
+void CL_ModError(void) {}
+int CL_DsUiImage(unsigned key,int shape,unsigned short *pixels,int maxPixels,int *info) {
+    (void)key;(void)shape;(void)pixels;(void)maxPixels;(void)info;return 0;
+}
+void CL_BrewDsMap(int resource){(void)resource;}
+qboolean CL_BrewDsActive(void){return qfalse;}
+void CL_BrewDsAddScene(int fade){(void)fade;}
+qboolean CL_BrewDsStaticQuad(const oeHwQuad_t *quad,int source){(void)quad;(void)source;return qfalse;}
+
+qboolean CL_HwGpuSprite(const oeHdSprite_t *c,unsigned short *d,const byte *r,int w,int h){(void)c;(void)d;(void)r;(void)w;(void)h;return qfalse;}
+void CL_HwSpriteBarrier(void){}
+void CL_HwDiscardSprites(void){}
+void CL_HwPrepareSprites(const unsigned short *p,int w,int h,int s){(void)p;(void)w;(void)h;(void)s;}
+
+void CL_HwSpriteSourceBarrier(const unsigned short *p,int s,int h){(void)p;(void)s;(void)h;}
+
+void CL_HwRasterBarrier(const oeRaster_t *c,unsigned short *p){(void)c;(void)p;}

@@ -23,6 +23,7 @@ version.
 #include "cl_font.h"
 
 static qboolean	scr_initialized;
+static cvar_t	*com_showfps;
 
 /*
 ================
@@ -52,6 +53,36 @@ void SCR_Init( void ) {
 	Z_Free( font );
 
 	scr_initialized = qtrue;
+	com_showfps = Cvar_Get( "com_showfps", "0", CVAR_ARCHIVE );
+}
+
+/* Count frames presented by the client, including menus and the game view. */
+static void SCR_DrawFPS( void ) {
+	static int lastTime, frames, fps, gameFrames, gameFps, previousVersion = -1;
+	int w, h, tw, th, version;
+	int now = cls.realtime;
+	char text[64];
+	float color[4] = { 0.25f, 1.0f, 0.25f, 1.0f };
+
+	if ( !com_showfps || !com_showfps->integer ) {
+		return;
+	}
+	frames++;
+	if (OE_ScreenImage(&w, &h, &tw, &th, &version) && version != previousVersion) {
+		gameFrames++; previousVersion = version;
+	}
+	if ( !lastTime ) {
+		lastTime = now;
+	}
+	if ( now - lastTime >= 500 ) {
+		fps = frames * 1000 / ( now - lastTime );
+		gameFps = gameFrames * 1000 / (now - lastTime);
+		gameFrames = 0;
+		frames = 0;
+		lastTime = now;
+	}
+	Com_sprintf( text, sizeof( text ), "Window %d FPS / Game %d FPS", fps, gameFps );
+	SCR_DrawSmallStringExt( 8, 8, text, color, qtrue, qfalse );
 }
 
 /*
@@ -254,7 +285,7 @@ qboolean SCR_NeedsRedraw( void ) {
 	if ( cls.forceRedraw || cls.glconfig.vidWidth != cls.lastDrawnWidth || cls.glconfig.vidHeight != cls.lastDrawnHeight ) {
 		return qtrue;
 	}
-	if ( CL_HwWorldViewActive() || CL_UIRunning() ) {
+	if ( CL_HwWorldViewActive() || CL_UIRunning() || CL_FreePlayActive() ) {
 		return cls.realtime - cls.lastDrawTime >= 1000 / fps;	// the camera flies, the menus animate
 	}
 	if ( OE_ScreenImage( &w, &h, &texW, &texH, &version ) && version != cls.lastDrawnVersion ) {
@@ -306,6 +337,7 @@ void SCR_UpdateScreen( void ) {
 	re.BeginFrame( STEREO_CENTER );
 	SCR_DrawPhoneScreen();
 	CL_UIRefresh();
+	SCR_DrawFPS();
 	Con_DrawConsole();
 	re.EndFrame( NULL, NULL );
 

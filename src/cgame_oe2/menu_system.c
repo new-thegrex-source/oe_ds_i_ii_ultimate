@@ -252,8 +252,8 @@ void MenuSystem_setMenu(MenuSystem *ms, int menuId)
 	ms->cheatCombo = 0;
 	ms->digitCount = 0;
 
-	if (menuId == 0 || menuId > 0x11) {
-		if (oldMenu > 0 && oldMenu < 0x12) {
+	if (menuId == 0 || (menuId > 0x11 && menuId != 80)) {
+		if (oldMenu > 0 && (oldMenu < 0x12 || oldMenu == 80)) {
 			/* leaving the front end: restore the in-game view */
 			app->render->palettesLoaded = 0;
 			Render_setScreenRect(app->render, cv->renderRect);
@@ -261,7 +261,7 @@ void MenuSystem_setMenu(MenuSystem *ms, int menuId)
 			Graphics_setColor(cv->graphics, COLOR_BLACK);
 			Graphics_fillRect(cv->graphics, 0, 0, cv->screenRect[2], cv->screenRect[3]);
 		}
-	} else if (oldMenu == 0 || oldMenu > 0x11) {
+	} else if (oldMenu == 0 || (oldMenu > 0x11 && oldMenu != 80)) {
 		/* entering the front end */
 		if (menuId < 2) {
 			cv->fadeStart = 0;
@@ -885,7 +885,7 @@ void MenuSystem_paint(MenuSystem *menu)
 		top = 0xd;
 	} else if (menu->menu < 100) {
 		if (MenuSystem_isBaseMenu(menu) == 0) {
-			if (menu->imgMenuMap.bitmap != NULL && menu->menu > 2 && menu->menu < 0x15)
+			if (menu->imgMenuMap.bitmap != NULL && menu->menu > 2 && (menu->menu < 0x15 || menu->menu == 80))
 				MenuSystem_scrollBackground(menu);
 		} else {
 			paintBaseMapBackground(menu);

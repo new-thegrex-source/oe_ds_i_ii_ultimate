@@ -34,6 +34,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../renderer/tr_local.h"
 #include "../client/client.h"
 #include "../sys/sys_local.h"
+#include "sdl_xinput.h"
+#include "sdl_gamepad.h"
 
 void GLimp_WindowResized( void );
 
@@ -57,10 +59,21 @@ static cvar_t *in_keyboardDebug     = NULL;
 
 extern SDL_Window *SDL_window; // sdl_glimp.c
 
+/* External renderers may own an SDL window outside the GL backend. */
+static SDL_Window *IN_GetWindow( void )
+{
+	if ( SDL_window )
+		return SDL_window;
+	return SDL_GetKeyboardFocus();
+}
+
 static SDL_Joystick *stick = NULL;
+static SDL_GameController *controller = NULL;
+static int joystickCountSeen = -1;
 
 static qboolean mouseAvailable = qfalse;
 static qboolean mouseActive = qfalse;
+static qboolean inputInitialized = qfalse;
 
 static cvar_t *in_mouse             = NULL;
 #ifdef MACOS_X_ACCELERATION_HACK
@@ -86,7 +99,8 @@ IN_WindowFlags
 */
 static Uint32 IN_WindowFlags( void )
 {
-	return SDL_window ? SDL_GetWindowFlags( SDL_window ) : 0;
+	SDL_Window *w = IN_GetWindow();
+	return w ? SDL_GetWindowFlags( w ) : 0;
 }
 
 /*
@@ -407,8 +421,11 @@ static void IN_SetUIMousePosition( int x, int y )
 {
 	// oe-client: the menus' pointer, in drawable pixels (a HiDPI window has more than its size)
 	int w = 0, h = 0;
-	if( SDL_window )
-		SDL_GetWindowSize( SDL_window, &w, &h );
+	{
+		SDL_Window *sw = IN_GetWindow();
+		if( sw )
+			SDL_GetWindowSize( sw, &w, &h );
+	}
 	if( w > 0 && h > 0 )
 	{
 		x = x * glConfig.vidWidth / w;
@@ -465,8 +482,11 @@ static void IN_ActivateMouse( void )
 	if( !mouseActive )
 	{
 		SDL_SetRelativeMouseMode( SDL_TRUE );
-		if( SDL_window )
-			SDL_SetWindowGrab( SDL_window, SDL_TRUE );
+		{
+			SDL_Window *w = IN_GetWindow();
+			if( w )
+				SDL_SetWindowGrab( w, SDL_TRUE );
+		}
 
 		IN_GobbleMotionEvents( );
 	}
@@ -476,8 +496,9 @@ static void IN_ActivateMouse( void )
 	{
 		if( in_nograb->modified || !mouseActive )
 		{
-			if( SDL_window )
-				SDL_SetWindowGrab( SDL_window, in_nograb->integer ? SDL_FALSE : SDL_TRUE );
+			SDL_Window *w = IN_GetWindow();
+			if( w )
+				SDL_SetWindowGrab( w, in_nograb->integer ? SDL_FALSE : SDL_TRUE );
 
 			in_nograb->modified = qfalse;
 		}
@@ -531,15 +552,16 @@ static void IN_DeactivateMouse( void )
 		IN_GobbleMotionEvents( );
 
 		SDL_SetRelativeMouseMode( SDL_FALSE );
-		if( SDL_window )
-			SDL_SetWindowGrab( SDL_window, SDL_FALSE );
+		SDL_Window *w = IN_GetWindow();
+		if( w )
+			SDL_SetWindowGrab( w, SDL_FALSE );
 
 		// Don't warp the mouse unless the cursor is within the window
-		if( IN_WindowFlags( ) & SDL_WINDOW_MOUSE_FOCUS )
+		if( w && ( IN_WindowFlags( ) & SDL_WINDOW_MOUSE_FOCUS ) )
 		{
 			int x, y;
 			IN_GetUIMousePosition( &x, &y );
-			SDL_WarpMouseInWindow( SDL_window, x, y );
+			SDL_WarpMouseInWindow( w, x, y );
 		}
 
 		mouseActive = qfalse;
@@ -586,34 +608,50 @@ struct
 IN_InitJoystick
 ===============
 */
+static void IN_CloseJoystick(void) {
+    int i;
+    IN_GamepadSetAxes(0,0,0,0);
+    for(i=0;i<16;i++) {
+        if(stick_state.buttons[i])Com_QueueEvent(0,SE_KEY,K_JOY1+i,qfalse,0,NULL);
+        if(stick_state.oldaxes&(1u<<i))Com_QueueEvent(0,SE_KEY,joy_keys[i],qfalse,0,NULL);
+        if(((stick_state.oldhats>>(8*(i/4)))&255)&(1u<<(i%4)))
+            Com_QueueEvent(0,SE_KEY,hat_keys[i],qfalse,0,NULL);
+    }
+    if(controller)SDL_GameControllerClose(controller);
+    else if(stick)SDL_JoystickClose(stick);
+    controller=NULL;stick=NULL;memset(&stick_state,0,sizeof(stick_state));
+}
+
 static void IN_InitJoystick( void )
 {
 	int i = 0;
 	int total = 0;
 
-	if (stick != NULL)
-		SDL_JoystickClose(stick);
+	IN_CloseJoystick();
 
 	stick = NULL;
 	memset(&stick_state, '\0', sizeof (stick_state));
 
+	in_joystick->modified=qfalse;
+    if(in_joystickNo)in_joystickNo->modified=qfalse;
 	if( !in_joystick->integer ) {
 		Com_DPrintf( "Joystick is not active.\n" );
 		return;
 	}
 
-	if (!SDL_WasInit(SDL_INIT_JOYSTICK))
+	if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER))
 	{
-		Com_DPrintf("Calling SDL_Init(SDL_INIT_JOYSTICK)...\n");
-		if (SDL_Init(SDL_INIT_JOYSTICK) == -1)
+		Com_DPrintf("Calling SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER)...\n");
+		if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) == -1)
 		{
-			Com_DPrintf("SDL_Init(SDL_INIT_JOYSTICK) failed: %s\n", SDL_GetError());
+			Com_DPrintf("SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) failed: %s\n", SDL_GetError());
 			return;
 		}
-		Com_DPrintf("SDL_Init(SDL_INIT_JOYSTICK) passed.\n");
+		Com_DPrintf("SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) passed.\n");
 	}
 
 	total = SDL_NumJoysticks();
+    joystickCountSeen=total;
 	Com_DPrintf("%d possible joysticks\n", total);
 	for (i = 0; i < total; i++)
 		Com_DPrintf("[%d] %s\n", i, SDL_JoystickNameForIndex(i));
@@ -622,7 +660,12 @@ static void IN_InitJoystick( void )
 	if( in_joystickNo->integer < 0 || in_joystickNo->integer >= total )
 		Cvar_Set( "in_joystickNo", "0" );
 
-	stick = SDL_JoystickOpen( in_joystickNo->integer );
+	if(SDL_IsGameController(in_joystickNo->integer)) {
+        controller=SDL_GameControllerOpen(in_joystickNo->integer);
+        if(controller)stick=SDL_GameControllerGetJoystick(controller);
+    }
+    if(!stick)stick=SDL_JoystickOpen(in_joystickNo->integer);
+    if(controller)Com_Printf("Game controller: %s (standard mapping)\n",SDL_GameControllerName(controller));
 
 	if (stick == NULL) {
 		Com_DPrintf( "No joystick opened.\n" );
@@ -644,22 +687,49 @@ static void IN_InitJoystick( void )
 IN_ShutdownJoystick
 ===============
 */
-static void IN_ShutdownJoystick( void )
-{
-	if (stick)
-	{
-		SDL_JoystickClose(stick);
-		stick = NULL;
-	}
-
-	SDL_QuitSubSystem(SDL_INIT_JOYSTICK);
+static void IN_ShutdownJoystick(void) {
+    IN_XInputShutdown();
+    IN_CloseJoystick();SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER|SDL_INIT_JOYSTICK);joystickCountSeen=-1;
 }
-
 /*
 ===============
 IN_JoyMove
 ===============
 */
+static void IN_ControllerMove(void) {
+    static const SDL_GameControllerButton buttons[]={SDL_CONTROLLER_BUTTON_A,SDL_CONTROLLER_BUTTON_B,
+        SDL_CONTROLLER_BUTTON_X,SDL_CONTROLLER_BUTTON_Y,SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
+        SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,SDL_CONTROLLER_BUTTON_BACK,SDL_CONTROLLER_BUTTON_START,
+        SDL_CONTROLLER_BUTTON_LEFTSTICK,SDL_CONTROLLER_BUTTON_RIGHTSTICK,SDL_CONTROLLER_BUTTON_GUIDE};
+    static const SDL_GameControllerAxis axes[]={SDL_CONTROLLER_AXIS_LEFTX,SDL_CONTROLLER_AXIS_LEFTY,
+        SDL_CONTROLLER_AXIS_RIGHTX,SDL_CONTROLLER_AXIS_RIGHTY,SDL_CONTROLLER_AXIS_TRIGGERLEFT,SDL_CONTROLLER_AXIS_TRIGGERRIGHT};
+    unsigned bits=0;int i;float dead=in_joystickThreshold->value;
+    if(dead<0.05f)dead=0.05f;if(dead>0.95f)dead=0.95f;
+    SDL_GameControllerUpdate();
+    IN_GamepadSetAxes(
+        IN_GamepadAxis(SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_LEFTX)/32767.0f,dead),
+        IN_GamepadAxis(-SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_LEFTY)/32767.0f,dead),
+        IN_GamepadAxis(SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_RIGHTX)/32767.0f,dead),
+        IN_GamepadAxis(SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_RIGHTY)/32767.0f,dead));
+    for(i=0;i<(int)ARRAYLEN(buttons);i++) {
+        qboolean pressed=SDL_GameControllerGetButton(controller,buttons[i])!=0;
+        if(pressed!=stick_state.buttons[i])Com_QueueEvent(0,SE_KEY,K_JOY1+i,pressed,0,NULL);
+        stick_state.buttons[i]=pressed;
+    }
+    for(i=0;i<(int)ARRAYLEN(axes);i++) {
+        float value=SDL_GameControllerGetAxis(controller,axes[i])/32767.0f;
+        if(i<4 && CL_FreePlayActive())continue;
+        if(value < -dead)bits|=1u<<(i*2);else if(value>dead)bits|=1u<<(i*2+1);
+    }
+    if(SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_LEFT))bits|=1;
+    if(SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_RIGHT))bits|=2;
+    if(SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_UP))bits|=4;
+    if(SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_DOWN))bits|=8;
+    for(i=0;i<16;i++)if((bits^stick_state.oldaxes)&(1u<<i))
+        Com_QueueEvent(0,SE_KEY,joy_keys[i],(bits&(1u<<i))!=0,0,NULL);
+    stick_state.oldaxes=bits;
+}
+
 static void IN_JoyMove( void )
 {
 	qboolean joy_pressed[ARRAYLEN(joy_keys)];
@@ -670,6 +740,7 @@ static void IN_JoyMove( void )
 
 	if (!stick)
 		return;
+    if(controller) { IN_ControllerMove();return; }
 
 	SDL_JoystickUpdate();
 
@@ -1040,7 +1111,18 @@ void IN_Frame( void )
 	qboolean cursorShowing;
 	int x, y;
 
-	IN_JoyMove( );
+    if(in_joystick && (in_joystick->modified || (in_joystickNo && in_joystickNo->modified) ||
+        (in_joystick->integer && ((stick && !SDL_JoystickGetAttached(stick)) || SDL_NumJoysticks()!=joystickCountSeen))))
+        IN_InitJoystick();
+    {
+        static qboolean nativeActive;
+        qboolean nativeNow=IN_XInputFrame(in_joystick && in_joystick->integer &&
+            (IN_WindowFlags() & SDL_WINDOW_INPUT_FOCUS),
+            in_joystickThreshold ? in_joystickThreshold->value : 0.15f, IN_CloseJoystick);
+        if(!nativeNow && nativeActive) IN_InitJoystick();
+        nativeActive=nativeNow;
+        if(!nativeNow) IN_JoyMove();
+    }
 	IN_ProcessEvents( );
 
 	// oe-client: the phone has no pointer; the mouse is grabbed only by the free camera
@@ -1078,6 +1160,12 @@ void IN_Init( void )
 		return;
 	}
 
+	if ( inputInitialized )
+		return;
+	inputInitialized = qtrue;
+	if ( !r_fullscreen )
+		r_fullscreen = Cvar_Get( "r_fullscreen", "1", CVAR_ARCHIVE );
+
 	Com_DPrintf( "\n------- Input Initialization -------\n" );
 
 	in_keyboardDebug = Cvar_Get( "in_keyboardDebug", "0", CVAR_ARCHIVE );
@@ -1087,7 +1175,7 @@ void IN_Init( void )
 	in_nograb = Cvar_Get( "in_nograb", "0", CVAR_ARCHIVE );
 	sys_systemCursor = Cvar_Get( "sys_systemCursor", "0", CVAR_ARCHIVE );
 
-	in_joystick = Cvar_Get( "in_joystick", "0", CVAR_ARCHIVE );
+	in_joystick = Cvar_Get( "in_joystick", "1", CVAR_ARCHIVE );
 	in_joystickDebug = Cvar_Get( "in_joystickDebug", "0", CVAR_TEMP );
 	in_joystickThreshold = Cvar_Get( "in_joystickThreshold", "0.15", CVAR_ARCHIVE );
 
@@ -1110,6 +1198,7 @@ void IN_Init( void )
 
 	IN_InitJoystick( );
 	Cmd_AddCommand( "in_restart", IN_Restart );
+	inputInitialized = qtrue;
 	Com_DPrintf( "------------------------------------\n" );
 }
 
@@ -1120,10 +1209,13 @@ IN_Shutdown
 */
 void IN_Shutdown( void )
 {
+	if ( !inputInitialized )
+		return;
 	IN_DeactivateMouse( );
 	mouseAvailable = qfalse;
 
 	IN_ShutdownJoystick( );
+	inputInitialized = qfalse;
 }
 
 /*
@@ -1133,6 +1225,11 @@ IN_Restart
 */
 void IN_Restart( void )
 {
-	IN_ShutdownJoystick( );
+	IN_Shutdown( );
 	IN_Init( );
+}
+
+qboolean IN_IsInitialized( void )
+{
+	return inputInitialized;
 }

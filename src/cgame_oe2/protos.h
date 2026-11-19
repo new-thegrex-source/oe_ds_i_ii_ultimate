@@ -403,7 +403,6 @@ int Render_findTileEvent(Render* render, int tileIndex);                        
 int Render_beginLoadMapData(Render* render);                                              /* 0x0001a2a0 parses .bsp body: nodes, lines, sprites, tile events, bytecode, mapflags, flat textures; returns 1 ok */
 int Render_getFlickerFrame(Render* render, int timeMs);                                   /* 0x0001bbd0 ((t/300)%36)+1 -> 1..5 pattern; used for weapon 4 (torch?) anim */
 int Render_getLineIndex(Line* line);                                                      /* 0x0001bc28 (line - (Render+0x38a0)) >> 5 */
-void Render_drawFlatSpan(Render* render, int x, int y, void* tex, int u, int v, int du, int dv, int count, int perTile);/* 0x0001f00c floor/ceiling 64x64 RGB565 span, 8x unrolled */
 int Render_loadMappings(Render* render);                                                  /* 0x00026e0c mappings.bin (1004): 6 counts; wall/flat/sprite {ofs,pal} + 3 short remap tables */
 int Render_loadPalettes(Render* render);                                                  /* 0x000278fc palettes.bin (1003): u16 count, per pal u16 n + n*RGB565; green-blood recolor if Render+0 */
 int Render_loadBitShapes(Render* render);                                                 /* 0x000283c8 bitshapes.bin (1005) -> RLE span lists at Render+0xc8f88 per sprite shape */
@@ -426,7 +425,6 @@ void Render_countSecrets(void* unused, int* out);                               
 void Render_setBlendColors(Render* render, int a, int b);                                 /* 0x00039c8c ? +0x13efcc/+0x13efce = 0xc7fc(a), 0xc7fc(b) (name must sort setArmor<x<setCharAt) */
 void* Render_setPalette(Render* render, int pal, int shade);                              /* 0x0003a818 RGB565 palette with effect flags, shade 1..7; returns span-drawer object */
 void Render_setScreenRect(Render* render, short* rect);                                   /* 0x0003afa0 x,y,w,h -> +0x19f70,+0x19f74,+0x3c,+0x40; centers; realloc column buffer +0x18874 */
-void Render_drawFlatRow(Render* render, int x, int y, void* tex64, int width, int mode);  /* 0x0003b79c perspective floor/ceiling row -> span 0x1f00c */
 void Render_shutdown(Render* render);                                                     /* 0x0003c5e4 */
 int Render_startup(Render* r);                                                            /* 0x0003fdc8 res 1001 sintable.bin -> int[1024] at r+0x1781c; QueryInterface(0x1001045 IDIB) on app+0x78 -> r+0x13efb0, needs nDepth 16 and scheme 15/16; creates 8 span-drawer objects (vtables 0xa74..0xa90), drawer+4 = Render */
 int Render_getShapeWidth(Render* r, int idx);                                             /* 0x00041f0c sum of run widths of a bitshape (index map Render+0x13b93c[idx*8], data short[] at Render+0xc8f88, run terminator low byte 0x7f), rounded up to even */
@@ -665,7 +663,6 @@ void ScriptThread_saveState(ScriptThread* thread, OutputStream* os);            
 int Timer_expired(int* t, int now);                                                       /* 0x000079d4 if *t && *t<=now: *t=0; call 0x35974; return 1 */
 
 /* ---- Color565 ---- */
-int Color565_mul(int a, int b);                                                           /* 0x000080f4 per-channel modulate, used via fn table @0x32028 */
 
 /* ---- LerpSprite ---- */
 void LerpSprite_calcDist(LerpSprite* ls);                                                 /* 0x00008b1c dist(+0x28)=sqrt(((dst-src)^2)<<8)>>8 via 0x227c */

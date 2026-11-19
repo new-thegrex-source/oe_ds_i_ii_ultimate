@@ -258,6 +258,7 @@ static int selectOptions(Menu *menu, MenuSystem *ms, int item)
 			goto volumeStep;
 		}
 	}
+    if (ms->menuId == 9 && item == ms->numItems - 1) return 80;
 	if (item > volumeRow) {
 		/* port: the engine's settings after the game's rows (cgame_common/oe_options.c) */
 		int row = item - volumeRow - 1;
@@ -627,7 +628,12 @@ int Menus_select(void *menus, int menuId, int item)
 
 	switch (menuId) {
 	/* ---- front end ---- */
-	case 1: /* main menu */
+	case 80:
+        if(item==3) return 9;
+        if(item>=0 && item<3) trap_Exec(item==0 ? "oe_language bar\n" : item==1 ? "oe_language en-US\n" : "oe_language ru-RU\n");
+        /* Restart is queued: keep the menu map alive until the host handles it. */
+        return -1;
+    case 1: /* main menu */
 		switch (item) {
 		case 0:
 			if (Game_hasSaveData(menu->game))

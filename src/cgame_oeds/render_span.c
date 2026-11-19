@@ -652,7 +652,7 @@ void Render_drawImage(Render *render, void *imgp, int dx, int dy, int sx, int sy
 
 	if (img->bitmap != NULL && img->bitmap->scale != 1 && Brew_screen() != NULL) {
 		/* port: a mod's HD picture (Brew_hdBitmap), blended at the screen's resolution */
-		Brew_blendHd(Brew_screen(), dx, dy, w, h, img->bitmap, sx, sy, img->transparent != 0, op, opArg);
+		Brew_blendHd(Brew_screen(), dx, dy, w, h, img->bitmap, sx, sy, img->transparent != 0, blend, opArg);
 		return;
 	}
 	/* the original reads the source through its IDIB (Image.dib) */

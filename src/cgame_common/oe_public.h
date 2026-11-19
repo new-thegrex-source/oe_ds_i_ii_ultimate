@@ -14,6 +14,10 @@
 #ifndef OE_PUBLIC_H
 #define OE_PUBLIC_H
 
+typedef struct {
+    int source,x,y,drawW,drawH,width,height,pitch,flip;
+} oeHdSprite_t;
+
 #define OE_GAME_API_VERSION	1
 
 /* Name of the module: vm/oegame.qvm or oegame<ARCH_STRING>.dll in the game folder */
@@ -22,6 +26,33 @@
 /* ---------------------------------------------------------------------------
  * vmMain( command, arg0, arg1, arg2 ): what the engine asks of the game
  * ------------------------------------------------------------------------- */
+/* Pointer-free description of bitmap operations across the QVM boundary.
+ * Pixel buffers are separate syscall arguments, never native pointers here. */
+typedef enum {
+    OE_RASTER_FILL, OE_RASTER_BITMAP, OE_RASTER_IMAGE, OE_RASTER_FADE,
+    OE_RASTER_TINT, OE_RASTER_LINE, OE_RASTER_RECT, OE_RASTER_CIRCLE, OE_RASTER_CLEAR
+} oeRasterOperation_t;
+typedef struct {
+    int mode, count, width, height, srcPitch, dstPitch, bpp;
+} oeConvert_t;
+typedef struct {
+    int game, mode, pitch, count, uLo, uHi, du, texCount;
+} oeSpan_t;
+typedef struct {
+    int pitch, x, y0, y1, width, viewW, viewH;
+    int viewX, viewY, viewZ, floorZ, ceilZ, sinA, cosA, perTile;
+} oeFlat_t;
+
+typedef struct {
+    int operation; /* oeRasterOperation_t */
+    int dstW, dstH, dstPitch, dstScale;
+    int srcW, srcH, srcPitch, srcScale;
+    int dx, dy, sx, sy, w, h;
+    int keyed, color;
+    int game, blend, keyFrom, keyTo;
+    int clipX, clipY, clipW, clipH, fill, fillColor;
+} oeRaster_t;
+
 typedef enum {
 	/* (OE_GAME_API_VERSION, screenWidth, screenHeight, screenScale) -> 0, or <0
 	 * if the game cannot start (the reason has been printed). Opens the user's
@@ -144,6 +175,14 @@ typedef enum {
 								 *  touch screen's spell circle): the engine lets the mouse go and shows the
 								 *  cursor until the game stops asking (ask on every tick) */
 
+	OE_TRAP_DS_UI_IMAGE = 43, /* key, shape, RGB565 output, capacity, info[3] */
+	OE_TRAP_HD_SPRITE = 44,
+	OE_TRAP_HW_MAP = 45,
+	OE_TRAP_SPAN = 91,
+    OE_TRAP_FLAT = 92,
+    OE_TRAP_PALETTE = 93,
+    OE_TRAP_CONVERT = 94,
+    OE_TRAP_RASTER = 90, /* synchronous RGB565 renderer service; validated VM buffers */
 	OE_TRAP_MEMSET = 100,		/* (void *dst, int c, int n): fast versions for the QVM */
 	OE_TRAP_MEMCPY,				/* (void *dst, const void *src, int n) */
 	OE_TRAP_MEMMOVE,			/* (void *dst, const void *src, int n) */
@@ -265,7 +304,8 @@ typedef struct {
 
 /* Files the engine reads for the game (OE_TRAP_GAMEDATA_*) */
 typedef enum {
-	OE_DATA_MOD					/* the original BREW executable (.mod), the game reads tables from it */
+	OE_DATA_MOD,				/* the original BREW executable (.mod), the game reads tables from it */
+	OE_DATA_LOCALIZATION /* UTF-8 localization/<cl_language>.lang; -1 when external localization is disabled */
 } oeGameData_t;
 
 /* The phone's sound mixer: channels 0..OE_SND_CHANNELS-1, 8 kHz mono PCM */

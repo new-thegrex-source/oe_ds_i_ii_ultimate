@@ -6,6 +6,7 @@
  */
 
 #include "game.h"
+#include "ds_ui.h"
 #include "oe_vm.h"
 
 /* ---- data in the .mod ---- */
@@ -261,6 +262,23 @@ static int selectOptions(Menu *menu, MenuSystem *ms, int item)
 	if (item > volumeRow) {
 		/* port: the engine's settings after the game's rows (cgame_common/oe_options.c) */
 		int row = item - volumeRow - 1;
+        if(row==Options_count())return DS_HUD_MENU;
+        if(row==Options_count()+1) {
+            char value[8];
+            trap_Cvar_VariableStringBuffer("r_oeRTXrenderer",value,sizeof(value));
+            if (atoi(value)) {
+                trap_Cvar_Set("r_oeRTXrenderer", "0");
+                trap_Cvar_Set("r_renderer", "opengl");
+                strcpy(ms->items[item].text2, "Off");
+            } else {
+                trap_Cvar_Set("r_oeRTXrenderer", "1");
+                trap_Cvar_Set("r_renderer", "renderer_dx12_RTX");
+                strcpy(ms->items[item].text2, "On");
+            }
+            trap_Exec("vid_restart");
+            ms->dirty=1;
+            return 0;
+        }
 		if (Options_select(row)) {
 			char label[sizeof ms->items[0].text];
 			Options_row(row, label, ms->items[item].text2);
@@ -626,7 +644,15 @@ int Menus_select(void *menus, int menuId, int item)
 	int action = ms->items[item].text[0] != '\0' ? ms->items[item].action : 0;
 
 	switch (menuId) {
-	/* ---- front end ---- */
+    case DS_HUD_MENU:
+        if(item<2)trap_Cvar_Set("oeds_hudStyle",item?"1":"0");
+        return ms->backMenu;
+    case DS_GALLERY_MENU:
+        if(item==0)return 100;
+        if(!DsGallery_unlocked(item-1))return DS_GALLERY_MENU;
+        DsGallery_open(item-1);return DS_GALLERY_VIEW;
+    case DS_GALLERY_VIEW:return DS_GALLERY_MENU;
+    /* ---- front end ---- */
 	case 1: /* main menu */
 		switch (item) {
 		case 0:

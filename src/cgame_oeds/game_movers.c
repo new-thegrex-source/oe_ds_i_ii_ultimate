@@ -467,7 +467,9 @@ void Game_useFirePortal(void *entPtr)
 		return;
 	}
 
-	uint32_t ev = app->render->tileEvents[Render_findTileEvent(render, tile)];
+	int eventIndex=Render_findTileEvent(render,tile);
+    if(eventIndex<0 || eventIndex>=render->numTileEvents)return;
+    uint32_t ev = app->render->tileEvents[eventIndex];
 	int first = (int)EV_FIRST(ev);
 	int count = (int)EV_COUNT(ev);
 	int numDests = 0;

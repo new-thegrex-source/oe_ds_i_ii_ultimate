@@ -29,6 +29,7 @@ static int fx, fy;               /* the view, world units * 256 */
 static int fa;                   /* the view's angle, 1/64 angle units (0..0xffff) */
 static int lastDestX, lastDestY, lastDestAngle;
 static int lastTurns, turnStart;
+static int timerBusy,turnDelay;
 
 int FreeMove_mode(void)
 {
@@ -111,6 +112,17 @@ int FreeMove_update(Canvas *cv, int canMove)
 	int card, ang, s, c;
 
 	mode = trap_FreeMove(&in);
+    if(mode==OE_MOVE_TIMER) {
+        int now=cv->app->tickTime;
+        int busy=!canMove || cv->state!=3 || cv->game->monsterTurnMode || cv->game->numMovingGSprites || !Game_isIdle(cv->game);
+        if(busy){turnStart=now;timerBusy=1;}
+        else if(timerBusy || !turnDelay){
+            int base=in.turnMs<700?700:in.turnMs;
+            timerBusy=0;turnStart=now;
+            turnDelay=base+(unsigned)Random_nextInt(&cv->app->random)%(base/3+1);
+        }
+    }else{timerBusy=0;turnDelay=0;}
+
 	if (mode == OE_MOVE_TURNS || cv->cameraMode || Game_isCinematicActive(cv->game) || cv->pushSteps > 0 ||
 	    cv->viewX != cv->destX || cv->viewY != cv->destY || cv->viewAngle != cv->destAngle) {
 		synced = 0;
@@ -153,8 +165,9 @@ int FreeMove_update(Canvas *cv, int canMove)
 			Game *game = cv->game;
 			if (cv->app->statTurns != lastTurns) {
 				lastTurns = cv->app->statTurns;
+                {int base=in.turnMs<700?700:in.turnMs;turnDelay=base+(unsigned)Random_nextInt(&cv->app->random)%(base/3+1);}
 				turnStart = cv->app->tickTime;
-			} else if (cv->app->tickTime - turnStart >= in.turnMs && game->monsterTurnMode == 0 &&
+			} else if (cv->app->tickTime - turnStart >= turnDelay && game->monsterTurnMode == 0 &&
 			           game->numMovingGSprites == 0 && Game_isIdle(game)) {
 				Game_touchTile(game, cv->destX, cv->destY, 0);
 				Game_advanceTurn(game);			}

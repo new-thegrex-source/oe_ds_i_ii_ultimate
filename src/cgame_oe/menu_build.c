@@ -367,6 +367,8 @@ static void buildOptions(Menu *menu, MenuSystem *ms, int menuId)
 		Options_row(i, label, value);
 		MenuSystem_addItem(menu, label, value, 0, 0, 0, NULL);
 	}
+    if (menuId == 9)
+        MenuSystem_addItem(menu, (char *)Loc_Label("ui.language","Language"), NULL, 0, 0, 0, NULL);
 }
 
 /* ---- in-game menus ---- */
@@ -874,7 +876,14 @@ void Menu_initMenu(Menu *menu, int menuId)
 
 	switch (menuId) {
 	/* ---- front end ---- */
-	case 1:
+	case 80:
+        ms->type=MENU_TYPE_MAIN;ms->background=&ms->logo;ms->backMenu=9;
+        MenuSystem_addItem(menu,(char *)Loc_Label("ui.original","Original (BAR)"),NULL,ITEM_CENTERED,0,0,NULL);
+        MenuSystem_addItem(menu,"English",NULL,ITEM_CENTERED,0,0,NULL);
+        MenuSystem_addItem(menu,(char *)Loc_Label("ui.russian","Russian"),NULL,ITEM_CENTERED,0,0,NULL);
+        MenuSystem_addItem(menu,(char *)Loc_Label("ui.back","Back"),NULL,ITEM_CENTERED,0,0,NULL);
+        break;
+    case 1:
 		ms->type = MENU_TYPE_MAIN;
 		ms->background = &ms->logo;
 		ms->backMenu = -1;

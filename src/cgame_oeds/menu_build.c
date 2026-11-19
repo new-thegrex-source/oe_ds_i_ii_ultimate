@@ -19,6 +19,7 @@
  */
 
 #include "game.h"
+#include "ds_ui.h"
 #include "oe_vm.h"
 
 /* ---- data in the .mod ---- */
@@ -367,6 +368,8 @@ static void buildOptions(Menu *menu, MenuSystem *ms, int menuId)
 		Options_row(i, label, value);
 		MenuSystem_addItem(menu, label, value, 0, 0, 0, NULL);
 	}
+    MenuSystem_addItem(menu,"HUD style",DsHud_style()?"DS":"BREW",0,DS_HUD_MENU,0,NULL);
+    { char rtx[8]; trap_Cvar_VariableStringBuffer("r_oeRTXrenderer",rtx,sizeof(rtx)); MenuSystem_addItem(menu,"RTX lighting",atoi(rtx)?"On":"Off",0,0,0,NULL); }
 }
 
 /* ---- in-game menus ---- */
@@ -391,6 +394,7 @@ static void buildGameMenu(Menu *menu, MenuSystem *ms)
 	addHelp(menu, MOD_S_OPTIONS, 0, 0x66, MOD_S_OPTIONS);
 	addHelp(menu, MOD_S_RESTART_LEVEL, 0, 0x73, MOD_S_HELP_RESTART);
 	addHelp(menu, MOD_S_MAIN_MENU, 0, 0x6a, MOD_S_MAIN);
+    MenuSystem_addItem(menu,"Gallery",NULL,0,DS_GALLERY_MENU,0,NULL);
 }
 
 static void buildGameHelp(Menu *menu, MenuSystem *ms)
@@ -873,7 +877,22 @@ void Menu_initMenu(Menu *menu, int menuId)
 	ms->numItems = 0;
 
 	switch (menuId) {
-	/* ---- front end ---- */
+    case DS_HUD_MENU:
+        ms->type=MENU_TYPE_LIST;ms->backMenu=ms->prevMenu;
+        MenuSystem_addItem(menu,"BREW",NULL,0,0,0,NULL);
+        MenuSystem_addItem(menu,"Nintendo DS",NULL,0,0,0,NULL);
+        MenuSystem_addItem(menu,"Back",NULL,0,0,0,NULL);break;
+    case DS_GALLERY_MENU: {
+        int n;ms->type=MENU_TYPE_LIST;ms->backMenu=100;
+        MenuSystem_addItem(menu,"Back",NULL,0,100,0,NULL);
+        for(n=0;n<15;n++)MenuSystem_addItem(menu,(char *)(DsGallery_unlocked(n)?DsGallery_title(n):"??? (not found)"),NULL,
+            DsGallery_unlocked(n)?0:ITEM_DISABLED,n,0,NULL);
+        break;
+    }
+    case DS_GALLERY_VIEW:
+        ms->type=MENU_TYPE_LIST;ms->backMenu=DS_GALLERY_MENU;
+        MenuSystem_addItem(menu,"Back",NULL,0,DS_GALLERY_MENU,0,NULL);break;
+    /* ---- front end ---- */
 	case 1:
 		ms->type = MENU_TYPE_MAIN;
 		ms->background = &ms->logo;

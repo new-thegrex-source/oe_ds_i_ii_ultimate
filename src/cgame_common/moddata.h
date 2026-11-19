@@ -35,5 +35,9 @@ const uint8_t *ModData_ptr(const ModData *m, uint32_t off, size_t len);
 
 /* The one loaded .mod used by the game. */
 extern ModData g_mod;
+int Loc_Russian(void);
+const char *Loc_Label(const char *key, const char *fallback);
+const char *Loc_Get(const char *key);
+void Loc_Resource(int id, uint8_t **data, int *size);
 
 #endif

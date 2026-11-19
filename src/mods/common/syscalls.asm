@@ -1,0 +1,19 @@
+code
+equ trap_Print -1
+equ trap_Cvar_Set -6
+equ trap_Argc -9
+equ trap_Argv -10
+equ trap_LocateGameData -16
+equ trap_SendServerCommand -18
+equ trap_Trace -26
+equ trap_LinkEntity -32
+equ trap_GetUsercmd -36
+equ trap_SendClientCommand -17
+equ trap_GetGameState -52
+equ trap_GetCurrentSnapshotNumber -53
+equ trap_GetSnapshot -54
+equ memset -101
+equ memcpy -102
+equ memmove -103
+equ sqrt -104
+equ sin -105

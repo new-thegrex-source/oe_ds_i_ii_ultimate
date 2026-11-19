@@ -10,6 +10,11 @@
 
 #include "oe_public.h"
 
+void trap_Convert(const oeConvert_t *c,const void *src,unsigned short *dst,const unsigned short *pal);
+void trap_Palette(int game, const unsigned short *src, unsigned short *dst, int flags, int mode);
+void trap_Span(const oeSpan_t *cmd, unsigned short *dst, const unsigned char *tex, const unsigned short *palette);
+void trap_Flat(const oeFlat_t *cmd, unsigned short *dst, const void *tiles);
+void trap_Raster(const oeRaster_t *cmd, unsigned short *dst, const unsigned short *src);
 void trap_Print(const char *text);
 void trap_Error(const char *text);
 int trap_Milliseconds(void);
@@ -61,6 +66,9 @@ int trap_DsFile(const char *path, void *buf, int size);		/* Orcs & Elves DS: a c
 int trap_DsMap(const char *name);
 void trap_DsSprites(const oeDsSprite_t *sprites, int count);
 int trap_Pointer(int *out, int want);	/* the mouse over the screen: out = x, y, buttons; want: show a cursor */
+int trap_DsUiImage(unsigned key,int shape,unsigned short *pixels,int maxPixels,int *info);
+int trap_HdSprite(const oeHdSprite_t *cmd,unsigned short *dst);
+void trap_HwMap(int resource);
 
 /* the port's rows in the games' Options menus (oe_options.c) */
 int Options_count(void);

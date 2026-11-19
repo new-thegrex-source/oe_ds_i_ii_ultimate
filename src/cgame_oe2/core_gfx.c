@@ -92,13 +92,6 @@ int Color_rgb888to565(void *x, int rgb)
 }
 
 /* 0x000080f4  Per-channel multiply of two RGB565 colours. */
-int Color565_mul(int a, int b)
-{
-	uint32_t ua = (uint32_t)a, ub = (uint32_t)b;
-	return (int)((((ub >> 11) * (ua >> 11) + 0x1f) * 0x40 & 0xf800) |
-		     ((((ub & 0x7ff) >> 5) * ((ua & 0x7ff) >> 5) + 0x3f) >> 1 & 0x7e0) |
-		     ((ub & 0x1f) * (ua & 0x1f) + 0x1f) >> 5);
-}
 
 /* ------------------------------------------------------------ small helpers */
 

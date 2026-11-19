@@ -9,6 +9,7 @@
  */
 
 #include "game.h"
+#include "ds_ui.h"
 
 /* ---- data in the .mod ---- */
 #define MOD_CURSOR_BOB        0x2c798u /* 4 x s8 {-1,0,1,0}: cursor x bob, one step per 100 ms */
@@ -515,6 +516,7 @@ void MenuSystem_paint(MenuSystem *menu)
 	Canvas *cv = menu->canvas;
 
 	menu->dirty = 0;
+    if(menu->menuId==DS_GALLERY_VIEW){DsGallery_draw(menu);return;}
 	Gfx_setColor(app, COLOR_BLACK);
 	IDISPLAY_ClearScreen(MAKE_RGB(0, 0, 0)); /* IDISPLAY_DrawRect(0,0,screenW,screenH, fill) */
 

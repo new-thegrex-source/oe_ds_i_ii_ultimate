@@ -19,14 +19,15 @@ ENGFLAGS = $(CFLAGS) $(WARN) -fno-strict-aliasing -DNO_VM_COMPILED -DUSE_LOCAL_H
            -DARCH_STRING=\"$(ARCH)\" -DDLL_EXT=\".so\" -Isrc/zlib
 GAMEFLAGS = $(CFLAGS) -fPIC -funsigned-char -fwrapv -std=gnu11 -fvisibility=hidden -Isrc/cgame_common
 
-QCOMMON  = cmd common cvar files ioapi md4 md5 puff q_math q_shared unzip vm vm_interpreted
+QCOMMON  = cmd common cvar files ioapi md4 md5 puff q_math q_shared unzip vm vm_interpreted cm_load cm_patch cm_polylib cm_test cm_trace msg huffman net_chan net_ip parse
 ZLIB     = adler32 crc32 inffast inflate inftrees zutil
-OE       = oe_audio oe_bar oe_files oe_host oe_pmd oe_qcelp oe_res
-HEADLESS_SRC = $(QCOMMON:%=src/qcommon/%.c) $(ZLIB:%=src/zlib/%.c) $(OE:%=src/oe/%.c) \
-           src/sys/con_tty.c src/sys/con_log.c src/sys/sys_main.c src/sys/sys_unix.c src/null/cl_null.c
-CLIENT_SRC = $(QCOMMON:%=src/qcommon/%.c) $(ZLIB:%=src/zlib/%.c) $(OE:%=src/oe/%.c) \
-           $(wildcard src/renderer/*.c) src/client/cl_console.c src/client/cl_keys.c src/client/cl_main.c \
-           src/client/cl_scrn.c src/client/cl_hw.c src/client/cl_dsmap.c src/client/cl_ui.c src/sdl/sdl_gamma.c src/sdl/sdl_glimp.c src/sdl/sdl_input.c \
+OE       = oe_audio oe_bar oe_files oe_host oe_pmd oe_qcelp oe_res oe_server
+SERVER_SRC = $(wildcard src/server/*.c)
+HEADLESS_SRC = $(SERVER_SRC) $(QCOMMON:%=src/qcommon/%.c) $(ZLIB:%=src/zlib/%.c) $(OE:%=src/oe/%.c) \
+           src/sys/con_tty.c src/sys/con_log.c src/sys/sys_main.c src/sys/sys_unix.c src/null/cl_null.c src/renderer/tr_oe_sprite2d.c src/renderer/tr_oe_raster.c src/renderer/tr_oe_palette.c src/renderer/tr_oe_primitives.c
+CLIENT_SRC = $(SERVER_SRC) $(QCOMMON:%=src/qcommon/%.c) $(ZLIB:%=src/zlib/%.c) $(OE:%=src/oe/%.c) src/sdl/sdl_xinput.c src/sdl/sdl_gamepad.c \
+           $(wildcard src/renderer/*.c) src/client/cl_console.c src/client/cl_keys.c src/client/cl_main.c src/client/cl_network.c \
+           src/client/cl_mod.c src/client/cl_scrn.c src/client/cl_hw.c src/client/cl_dsmap.c src/client/cl_dsimage.c src/client/cl_ui.c src/sdl/sdl_gamma.c src/sdl/sdl_glimp.c src/sdl/sdl_input.c \
            src/sys/con_tty.c src/sys/con_log.c src/sys/sys_main.c src/sys/sys_unix.c \
            $(addprefix src/jpeg-6b/,jcapimin.c jchuff.c jcinit.c jccoefct.c jccolor.c jfdctflt.c jcdctmgr.c \
              jcphuff.c jcmainct.c jcmarker.c jcmaster.c jcomapi.c jcparam.c jcprepct.c jcsample.c jdapimin.c \
@@ -38,9 +39,13 @@ GAME_COMMON = src/cgame_common/oe_game.c src/cgame_common/brew_shim.c src/cgame_
 all: headless tools qvm so
 
 headless: $(B)/oe-headless
-$(B)/oe-headless: $(HEADLESS_SRC)
+server: $(B)/oe-server
+$(B)/oe-server: $(HEADLESS_SRC)
 	@mkdir -p $(B)
 	$(CC) $(ENGFLAGS) -DDEDICATED -DOE_NO_AUDIO_DEVICE -o $@ $^ -ldl -lm -rdynamic
+$(B)/oe-headless: $(HEADLESS_SRC)
+	@mkdir -p $(B)
+	$(CC) $(ENGFLAGS) -DDEDICATED -DOE_QA_HEADLESS -DOE_NO_AUDIO_DEVICE -o $@ $^ -ldl -lm -rdynamic
 
 client: $(B)/oe
 $(B)/oe: $(CLIENT_SRC)
@@ -81,10 +86,11 @@ $(T)/q3asm: src/tools/asm/q3asm.c src/tools/asm/cmdlib.c
 	$(CC) -O2 -w -o $@ $^
 
 LCCFLAGS = -Wf-unsigned_char=1 -DQ3_VM -Dinline= -I../cgame_common/vmlibc -I../cgame_common
-qvm: $(B)/oe/vm/oegame.qvm $(B)/oe2/vm/oegame.qvm $(B)/base/vm/ui.qvm
+qvm: $(B)/oe/vm/oegame.qvm $(B)/oe2/vm/oegame.qvm $(B)/oeds/vm/oegame.qvm $(B)/base/vm/ui.qvm
 QVM_DEPS = $(T)/q3lcc $(T)/q3rcc $(T)/q3cpp $(T)/q3asm $(GAME_COMMON) src/cgame_common/vm_libc.c src/cgame_common/oe_syscalls.asm
 $(B)/oe/vm/oegame.qvm: $(QVM_DEPS) $(wildcard src/cgame_oe/*.c src/cgame_oe/*.h)
 $(B)/oe2/vm/oegame.qvm: $(QVM_DEPS) $(wildcard src/cgame_oe2/*.c src/cgame_oe2/*.h)
+$(B)/oeds/vm/oegame.qvm: $(QVM_DEPS) $(wildcard src/cgame_oeds/*.c src/cgame_oeds/*.h)
 $(B)/%/vm/oegame.qvm:
 	@mkdir -p $(dir $@) $(B)/obj/qvm/$*
 	@set -e; files=""; cd src/cgame_$*; \
@@ -108,4 +114,4 @@ $(B)/base/vm/ui.qvm: $(T)/q3lcc $(T)/q3rcc $(T)/q3cpp $(T)/q3asm $(wildcard src/
 clean:
 	rm -rf $(B)/oe-headless $(B)/oe $(B)/tools $(B)/obj $(B)/oe/vm $(B)/oe2/vm $(B)/oe/*.so $(B)/oe2/*.so $(B)/base/vm $(B)/base/*.so
 
-.PHONY: all headless client so tools qvm clean
+.PHONY: all headless server client so tools qvm clean

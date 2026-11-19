@@ -274,6 +274,7 @@ void RenderHw_beginFrame(Render *render)
 
 	if (!Hw_enabled())
 		return;
+    trap_HwMap(render->mapIdx+1999);
 	Hw_beginScene();
 	s = Hw_scene();
 	s->viewX = rshl(render->viewX, 16);

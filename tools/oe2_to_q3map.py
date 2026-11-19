@@ -1,0 +1,68 @@
+"""Convert the installed OE2 render-map exports to Quake III IBSP v46."""
+import argparse, json, struct, zipfile
+from pathlib import Path
+from PIL import Image
+from extract_localization import bar_entries
+from oe_q3map_common import write_bsp, brew_lz_triangles, write_shader_scripts, add_floor_ceiling
+
+ap=argparse.ArgumentParser(); ap.add_argument('--release',type=Path,default=Path(r'C:/Experements/OE_Release')); ap.add_argument('--out',type=Path); ap.add_argument('--source-pk3',type=Path); a=ap.parse_args()
+base=a.release/'oe2'; out=a.out or (base/'oe2pak2.pk3'); archive=a.source_pk3 or base/'oe2pak1.pk3'; scripts=base/'_q3map_work'
+records=list(bar_entries(next(base.glob('*.bar')).read_bytes()))
+mapdata={rid:(name,data) for _,rid,name,data in records if name.lower().endswith('.bsp')}
+with zipfile.ZipFile(archive) as z:
+    src=z.read('dsbrew/sources.bin'); n=struct.unpack_from('<I',src)[0]
+    maps=[x for x in z.namelist() if x.startswith('maps/map_brew') and x.endswith('.bsp')]
+    if not maps: raise SystemExit('No existing OE2 map geometry exports in oe2pak1.pk3')
+    built=[]; materials={}; tgadir=scripts/'textures'/'oe2'; tgadir.mkdir(parents=True,exist_ok=True)
+    overrides={}
+    for line in (base/'WTEXELS.txt').read_text(encoding='utf-8',errors='replace').splitlines():
+        if '=' in line and not line.lstrip().startswith(('#',';','//')):
+            k,v=line.split('=',1)
+            if k.strip().upper().startswith('WALL'):
+                try: overrides[int(k.strip()[4:])]=v.strip()
+                except ValueError: pass
+    for bspname in maps:
+        stem=bspname.rsplit('/',1)[-1][:-4]; rid=int(stem.replace('map_brew','')); lzname=bspname[:-4]+'.lz'
+        if rid not in mapdata or lzname not in z.namelist(): continue
+        raw=mapdata[rid][1]; tile=struct.unpack_from('<H',raw,17)[0]; yaw=raw[19]*360.0/256.0
+        spawn=((tile%32)*64+32,-((tile//32)*64+32),raw[22]+32)
+        tris=brew_lz_triangles(z.read(lzname),src)
+        to_q3=lambda v: ((v[0][0],-v[0][1],v[0][2]),v[1],v[2])
+        # Flipping BREW Y to Quake Y changes handedness; reverse each source
+        # triangle so its front face and normal still point into the map.
+        tris=[(t[0],to_q3(t[1]),to_q3(t[3]),to_q3(t[2])) for t in tris]
+        used=sorted({t[0] for t in tris})
+        for wall in used:
+            mat=f'wall_{wall}'; materials[wall]=f'textures/oe2/{mat}'
+            if not (tgadir/(mat+'.tga')).exists():
+                repl=overrides.get(wall)
+                if not repl: continue
+                Image.open(base/repl).convert('RGBA').save(tgadir/(mat+'.tga'))
+        flat_key='__brew_flat'; materials[flat_key]='textures/oe2/flat_floor'
+        flat_file=None
+        for line in (base/'FTEXELS.txt').read_text(encoding='utf-8',errors='replace').splitlines():
+            if line.upper().startswith('FLAT1='):
+                flat_file=base/line.split('=',1)[1].strip(); break
+        if flat_file and flat_file.exists(): Image.open(flat_file).convert('RGBA').save(tgadir/'flat_floor.tga')
+        add_floor_ceiling(tris,materials,flat_key,raw[22],raw[23])
+        # Keep the thin inspection floor/ceiling visible from either side even
+        # when a host BSP renderer uses the opposite one-sided culling convention.
+        tris.extend((key,a,c,b) for key,a,b,c in list(tris) if key==flat_key)
+        tris=[t for t in tris if t[0]==flat_key or (t[0] in materials and (tgadir/(f'wall_{t[0]}.tga')).exists())]
+        target=scripts/'maps'/f'oe2_{rid}.bsp'
+        # Separate Tremulous inspection spawns across the two cave floor slabs.
+        extra=[('team_human_spawn',(672,-949,32),yaw),
+               ('team_alien_spawn',(1312,-1483,32),yaw)] if rid==2000 else []
+        built.append(write_bsp(target,tris,materials,spawn,f'Orcs & Elves II map {rid}',extra))
+    if not built: raise SystemExit('No OE2 maps converted')
+    temp=out.with_suffix('.pk3.tmp')
+    write_shader_scripts(scripts,'oe2',materials)
+    with zipfile.ZipFile(temp,'w',zipfile.ZIP_DEFLATED) as dst:
+        for p in sorted(scripts.rglob('*')):
+            if p.is_file(): dst.write(p,p.relative_to(scripts).as_posix())
+        dst.writestr('maps/conversion.json',json.dumps({'format':'IBSP v46','game':'oe2','renderOnly':True,'maps':built},indent=2))
+    with zipfile.ZipFile(temp) as check:
+        bad=check.testzip()
+        if bad: raise SystemExit(f'PK3 CRC check failed: {bad}')
+    out.parent.mkdir(parents=True,exist_ok=True); temp.replace(out)
+    print(f'OE2: converted {len(built)} BSP maps -> {out}')

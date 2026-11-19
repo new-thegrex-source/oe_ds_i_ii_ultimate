@@ -405,6 +405,7 @@ typedef struct {
 		// little-endian "IBSP"
 
 #define BSP_VERSION			46
+#define BSP_VERSION_RTCW        47
 
 
 // there shouldn't be any problem with increasing these values at the

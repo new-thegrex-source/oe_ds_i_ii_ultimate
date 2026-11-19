@@ -69,11 +69,12 @@ int IBITMAP_CreateCompatibleBitmap(IBitmap *b, IBitmap **out, int w, int h);
 /* port: image resource resId shown from a mod's picture or the id Tech 3 font, at the screen's
  * resolution (b keeps its size; its pixels become scale x larger); nothing if there is none */
 void Brew_hdBitmap(int resId, IBitmap *b);
-/* an HD bitmap's pixel for game pixel (x, y), sub-pixel (i, j) of a screen block s x s */
-uint16_t Brew_hdPixel(const IBitmap *b, int x, int y, int i, int j, int s);
-/* blend an HD bitmap (scale > 1) into dst pixel by pixel, at dst's resolution; keyed: 0xf81f is clear */
-void Brew_blendHd(IBitmap *dst, int dx, int dy, int w, int h, const IBitmap *src, int sx, int sy, int keyed,
-                  int (*op)(int d, int s, void *arg), void *arg);
+void Brew_decodeBMP(const void *src,unsigned short *dst,const unsigned short *pal,int w,int h,int stride,int pitch,int bpp);
+void Brew_expandIndexed(const void *src,unsigned short *dst,const unsigned short *pal,int count,int bpp,int wide);
+void Brew_gray(unsigned short *pixels,int count);
+void Brew_renderImage(IBitmap *dst,const IBitmap *src,int dx,int dy,int sx,int sy,int w,int h,int game,int blend,int keyed,const short *key);
+/* Legacy DS adapter, dispatched to the same renderer service. */
+void Brew_blendHd(IBitmap *dst,int dx,int dy,int w,int h,const IBitmap *src,int sx,int sy,int keyed,int blend,void *arg);
 
 /* The phone screen. Everything (3D view, HUD, menus) is drawn into this. */
 IBitmap *Brew_screen(void);

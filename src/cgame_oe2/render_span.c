@@ -1,11 +1,6 @@
-/*
- * Render: pixel-level code — span drawers (the original's 13 blend-mode
- * objects), palette effects, floor/ceiling rows, 2D bitshape sprites,
- * Render_drawImage blend modes and whole-screen effects (fade, tint).
- *
- * Everything writes straight into the RGB565 screen through Render.fbDib,
- * an IDIB describing Brew_screen() (see render_local.h).
- */
+/* Renderer command adapters and view/shape preparation for Orcs & Elves.
+ * Rasterization, image blending, palette effects and framebuffer effects
+ * execute natively in renderer/tr_oe_*.c through validated syscalls. */
 
 #include "render_local.h"
 #include "oe_hw.h"
@@ -36,146 +31,23 @@ void Render_syncScreenDib(Render *r)
  * The blend palettes are pre-scaled by Render_setPalette.
  * ==================================================================== */
 
-/* First destination pixel and the row stride in pixels. */
-static inline uint16_t *span_dest(Render *r, int x, int y, int *stride)
-{
-	*stride = r->fbDib->nPitch >> 1;
-	return r->framebuffer + rmul(*stride, y) + x;
+static void submitSpan(Render *r,int mode,int x,int y,long long u,int du,int n) {
+    oeSpan_t cmd;long long end,min,max;
+    if(n<=0) return;
+    end=u+(long long)du*(n-1);min=u<end?u:end;max=u>end?u:end;
+    if(mode!=8 && (min<0 || (max>>12)>=16777216)) return;
+    cmd.game=2;cmd.mode=mode;cmd.pitch=r->fbDib->nPitch>>1;cmd.count=n;
+    cmd.uLo=(int)(unsigned)u;cmd.uHi=(int)(u>>32);cmd.du=du;cmd.texCount=mode==8?0:(int)(max>>12)+1;
+    trap_Span(&cmd,r->framebuffer+(ptrdiff_t)cmd.pitch*y+x,r->curTexels,r->curPalette);
 }
-
-/* 0x000403c4 */
-void Span_drawAdditive(void *drawer, int x, int y, int u, int du, int n)
-{
-	Render *r = ((SpanDrawer *)drawer)->render;
-	const uint8_t *tex = r->curTexels;
-	const uint16_t *pal = r->curPalette;
-	int stride;
-	uint16_t *dst = span_dest(r, x, y, &stride);
-
-	while (--n >= 0) {
-		/* drop each channel's low bit, add, then smear the carries back
-		 * down into their channel to saturate */
-		uint32_t sum = (uint32_t)(*dst & ~0x821u) + pal[tex[u >> 12]];
-		uint32_t carry = sum & 0x10820;
-		u += du;
-		sum = (sum & ~0x821u) | (carry >> 1) | (carry >> 2) | (carry >> 3);
-		*dst = (uint16_t)sum;
-		dst += stride;
-	}
-}
-
-/* 0x00040464 */
-void Span_drawMultiply(void *drawer, int x, int y, int u, int du, int n)
-{
-	Render *r = ((SpanDrawer *)drawer)->render;
-	const uint8_t *tex = r->curTexels;
-	const uint16_t *pal = r->curPalette;
-	int stride;
-	uint16_t *dst = span_dest(r, x, y, &stride);
-
-	while (--n >= 0) {
-		uint32_t d = *dst;
-		uint32_t s = pal[tex[u >> 12]];
-		uint32_t red = ((s >> 11) * (d >> 11) << 6) & 0xf800;
-		uint32_t green = (((s >> 5) & 0x3f) * ((d >> 5) & 0x3f) >> 1) & 0x7e0;
-		uint32_t blue = ((s & 0x1f) * (d & 0x1f)) >> 5;
-		u += du;
-		*dst = (uint16_t)(red | green | blue);
-		dst += stride;
-	}
-}
-
-/* 0x00040524 */
-void Span_drawNone(void *drawer, int x, int y, int u, int du, int n)
-{
-	(void)drawer; (void)x; (void)y; (void)u; (void)du; (void)n;
-}
-
-/* 0x00040528 (unrolled 8x in the original) */
-void Span_drawNormal(void *drawer, int x, int y, int u, int du, int n)
-{
-	Render *r = ((SpanDrawer *)drawer)->render;
-	const uint8_t *tex = r->curTexels;
-	const uint16_t *pal = r->curPalette;
-	int stride;
-	uint16_t *dst = span_dest(r, x, y, &stride);
-
-	while (--n >= 0) {
-		*dst = pal[tex[u >> 12]];
-		u += du;
-		dst += stride;
-	}
-}
-
-/* 0x00040668 desaturate (and darken) what is already on screen; the texture
- * is not read and u is not advanced */
-void Span_drawGray(void *drawer, int x, int y, int u, int du, int n)
-{
-	Render *r = ((SpanDrawer *)drawer)->render;
-	int stride;
-	uint16_t *dst = span_dest(r, x, y, &stride);
-
-	while (--n >= 0) {
-		uint32_t c = *dst;
-		int gray = (int)(((c >> 5) & 0x3f) + ((c >> 11) << 1) + ((c & 0x1f) << 1)) / 6;
-		gray = (int8_t)gray;
-		*dst = (uint16_t)(((gray & ~1) << 10) | (gray << 5) | (gray >> 1));
-		dst += stride;
-	}
-}
-
-/* 0x000406f0 dst*3/4 + palette (palette pre-scaled to 1/4) */
-void Span_drawBlend75(void *drawer, int x, int y, int u, int du, int n)
-{
-	Render *r = ((SpanDrawer *)drawer)->render;
-	const uint8_t *tex = r->curTexels;
-	const uint16_t *pal = r->curPalette;
-	int stride;
-	uint16_t *dst = span_dest(r, x, y, &stride);
-
-	while (--n >= 0) {
-		uint32_t d = *dst;
-		uint32_t v = ((d & ~0x820u) >> 1) + ((d & ~0x1860u) >> 2);
-		v += pal[tex[u >> 12]];
-		u += du;
-		*dst = (uint16_t)v;
-		dst += stride;
-	}
-}
-
-/* 0x0004077c dst/2 + palette (palette pre-scaled to 1/2) */
-void Span_drawBlend50(void *drawer, int x, int y, int u, int du, int n)
-{
-	Render *r = ((SpanDrawer *)drawer)->render;
-	const uint8_t *tex = r->curTexels;
-	const uint16_t *pal = r->curPalette;
-	int stride;
-	uint16_t *dst = span_dest(r, x, y, &stride);
-
-	while (--n >= 0) {
-		uint32_t v = pal[tex[u >> 12]] + ((*dst & ~0x820u) >> 1);
-		u += du;
-		*dst = (uint16_t)v;
-		dst += stride;
-	}
-}
-
-/* 0x000407f8 dst/4 + palette (palette pre-scaled to 3/4) */
-void Span_drawBlend25(void *drawer, int x, int y, int u, int du, int n)
-{
-	Render *r = ((SpanDrawer *)drawer)->render;
-	const uint8_t *tex = r->curTexels;
-	const uint16_t *pal = r->curPalette;
-	int stride;
-	uint16_t *dst = span_dest(r, x, y, &stride);
-
-	while (--n >= 0) {
-		uint32_t v = pal[tex[u >> 12]] + ((*dst & ~0x1860u) >> 2);
-		u += du;
-		*dst = (uint16_t)v;
-		dst += stride;
-	}
-}
+void Span_drawAdditive(void *rv,int x,int y,int u,int du,int n) { submitSpan(((SpanDrawer *)rv)->render,1,x,y,u,du,n); }
+void Span_drawMultiply(void *rv,int x,int y,int u,int du,int n) { submitSpan(((SpanDrawer *)rv)->render,6,x,y,u,du,n); }
+void Span_drawNone(void *rv,int x,int y,int u,int du,int n) { (void)rv;(void)x;(void)y;(void)u;(void)du;(void)n; }
+void Span_drawNormal(void *rv,int x,int y,int u,int du,int n) { submitSpan(((SpanDrawer *)rv)->render,0,x,y,u,du,n); }
+void Span_drawGray(void *rv,int x,int y,int u,int du,int n) { submitSpan(((SpanDrawer *)rv)->render,8,x,y,u,du,n); }
+void Span_drawBlend75(void *rv,int x,int y,int u,int du,int n) { submitSpan(((SpanDrawer *)rv)->render,3,x,y,u,du,n); }
+void Span_drawBlend50(void *rv,int x,int y,int u,int du,int n) { submitSpan(((SpanDrawer *)rv)->render,4,x,y,u,du,n); }
+void Span_drawBlend25(void *rv,int x,int y,int u,int du,int n) { submitSpan(((SpanDrawer *)rv)->render,5,x,y,u,du,n); }
 
 /* ======================================================================
  * Palette selection
@@ -206,201 +78,33 @@ static void *span_slot(Render *r, int mode)
 /* 0x0003a818 Select palette `pal` (index into Render.palettes, already <<8),
  * apply Render.effectFlags colour effects and the blend mode `shade`
  * (pre-scaling the palette), and return the span drawer to use. */
-void *Render_setPalette(Render *render, int pal, int shade)
-{
-	uint16_t *tmp = render->tmpPalette;
-	void *drawer;
-	int i;
-
-	if (shade == 12)
-		return render->spanNone;
-
-	render->curPalette = render->palettes + pal;
-	if (Hw_fastPass())   /* port: the GPU draws the view's pixels */
-		return render->spanNone;
-
-	if (render->effectFlags & 4) { /* grayscale */
-		for (i = 0; i < 256; i++) {
-			uint32_t c = render->curPalette[i];
-			uint32_t g = ((c >> 11) + (((c >> 5) & 0x3f) >> 1) + (c & 0x1f)) / 3;
-			g &= 0xff;
-			tmp[i] = (uint16_t)((g << 11) | (((g << 1) & 0xff) << 5) | g);
-		}
-		render->curPalette = tmp;
-	}
-	if (render->effectFlags & 8) { /* brighten */
-		for (i = 0; i < 256; i++) {
-			uint32_t c = render->curPalette[i];
-			uint32_t red = (c >> 11) + 8;
-			uint32_t green = ((((c >> 5) & 0x3f) + 0x10) & 0xff);
-			uint32_t blue = ((c & 0x1f) + 8) & 0xff;
-			if (red > 0x1f) red = 0x1f;
-			if (green > 0x3f) green = 0x3f;
-			if (blue > 0x1f) blue = 0x1f;
-			tmp[i] = (uint16_t)((red << 11) | (green << 5) | blue);
-		}
-		render->curPalette = tmp;
-	}
-	if (render->effectFlags & 0x10) { /* blue tint */
-		for (i = 0; i < 256; i++) {
-			uint32_t c = render->curPalette[i];
-			uint32_t blue = (c & 0x1f) + 8;
-			if (blue > 0x1f) blue = 0x1f;
-			tmp[i] = (uint16_t)(((c >> 11) << 11) | (((c >> 5) & 0x3f) << 5) | blue);
-		}
-		render->curPalette = tmp;
-	}
-	if (render->effectFlags & 0x20) { /* green tint */
-		for (i = 0; i < 256; i++) {
-			uint32_t c = render->curPalette[i];
-			uint32_t green = ((c >> 5) & 0x3f) + 0x10;
-			if (green > 0x3f) green = 0x3f;
-			tmp[i] = (uint16_t)(((c >> 11) << 11) | (green << 5) | (c & 0x1f));
-		}
-		render->curPalette = tmp;
-	}
-	if (render->effectFlags & 0x40) { /* red tint */
-		for (i = 0; i < 256; i++) {
-			uint32_t c = render->curPalette[i];
-			int red = (int)(c >> 11) + 8;
-			int green = (int)((c >> 5) & 0x3f) - 2;
-			int blue = (int)(c & 0x1f) - 1;
-			if (red > 0x1f) red = 0x1f;
-			if (green < 0) green = 0;
-			if (blue < 0) blue = 0;
-			tmp[i] = (uint16_t)((red << 11) | (green << 5) | (blue & 0xff));
-		}
-		render->curPalette = tmp;
-	}
-
-	drawer = span_slot(render, shade);
-	if (shade >= 1 && shade <= 7) {
-		const uint16_t *src = render->curPalette;
-		switch (shade) {
-		case 1: /* 75% screen + 25% texture */
-			drawer = render->spanBlend75;
-			for (i = 0; i < 256; i++)
-				tmp[i] = (uint16_t)((src[i] & ~0x1860u) >> 2);
-			break;
-		case 2: /* 50/50 */
-			drawer = render->spanBlend50;
-			for (i = 0; i < 256; i++)
-				tmp[i] = (uint16_t)((src[i] & ~0x820u) >> 1);
-			break;
-		case 3: /* 25% screen + 75% texture */
-			drawer = render->spanBlend25;
-			for (i = 0; i < 256; i++)
-				tmp[i] = (uint16_t)(((src[i] & ~0x820u) >> 1) + ((src[i] & ~0x1860u) >> 2));
-			break;
-		case 4: /* additive */
-			drawer = render->spanAdditive;
-			for (i = 0; i < 256; i++)
-				tmp[i] = (uint16_t)(src[i] & 0xf7de);
-			break;
-		case 5: /* additive, 3/4 strength */
-			drawer = render->spanAdditive;
-			for (i = 0; i < 256; i++)
-				tmp[i] = (uint16_t)(((src[i] & ~0x1862u) >> 1) + ((src[i] & ~0x38e4u) >> 2));
-			break;
-		case 6: /* additive, 1/2 strength */
-			drawer = render->spanAdditive;
-			for (i = 0; i < 256; i++)
-				tmp[i] = (uint16_t)((src[i] & ~0x1862u) >> 1);
-			break;
-		case 7: /* additive, 1/4 strength */
-			drawer = render->spanAdditive;
-			for (i = 0; i < 256; i++)
-				tmp[i] = (uint16_t)((src[i] & ~0x38e4u) >> 2);
-			break;
-		}
-		render->curPalette = tmp;
-	}
-
-	if (render->dbgForceDrawer != 0)
-		return render->spanNone;
-	/* Modes 5..7 and 9/10 have no drawer object in the original (a call
-	 * through them would crash the phone); draw nothing instead. */
-	if (drawer == NULL)
-		drawer = render->spanNone;
-	return drawer;
+void *Render_setPalette(Render *r,int pal,int mode) {
+    void *drawer;
+    if(mode==12)return r->spanNone;
+    r->curPalette=r->palettes+pal;
+    if(Hw_fastPass())return r->spanNone;
+    trap_Palette(2,r->curPalette,r->tmpPalette,r->effectFlags,mode);r->curPalette=r->tmpPalette;
+    drawer=span_slot(r,mode);if(mode>=5 && mode<=7)drawer=r->spanAdditive;
+    if(r->dbgForceDrawer || !drawer)drawer=r->spanNone;return drawer;
 }
-
 /* ======================================================================
  * Floor and ceiling
  * ==================================================================== */
 
-/* 0x0001f00c One horizontal row of floor/ceiling. tex is the 32x32 tile
- * map of 64x64 RGB565 flats (uint16_t *[1024]); u/v are world 16.16.
- * perTile=0 means the whole plane uses one flat (tex[0]). */
-void Render_drawFlatSpan(Render *render, int x, int y, void *tex, int u, int v, int du, int dv, int count, int perTile)
-{
-	uint16_t *const *tiles = (uint16_t *const *)tex;
-	uint16_t *dst = render->framebuffer + rmul(render->fbDib->nPitch >> 1, y) + x;
-	uint32_t uu = (uint32_t)u, vv = (uint32_t)v;
-
-	if (perTile == 0) {
-		const uint16_t *flat = tiles[0];
-		while (--count >= 0) {
-			*dst++ = flat[((vv >> 10) & 0xfc0) + ((uu & 0x3fffff) >> 16)];
-			uu += (uint32_t)du;
-			vv += (uint32_t)dv;
-		}
-	} else {
-		while (--count >= 0) {
-			const uint16_t *flat = tiles[((vv >> 17) & 0x3e0) + ((uu & 0x7ffffff) >> 22)];
-			*dst++ = flat[((vv >> 10) & 0xfc0) + ((uu & 0x3fffff) >> 16)];
-			uu += (uint32_t)du;
-			vv += (uint32_t)dv;
-		}
-	}
+/* Submit each plane once; projection and pixel sampling live in renderer. */
+static void submitPlane(Render *r,void *tiles,int y0,int y1,int uniform) {
+    oeFlat_t c;
+    c.pitch=r->fbDib->nPitch>>1;c.x=r->clipX1;c.y0=y0;c.y1=y1;c.width=r->clipX2-c.x;
+    if(c.width<=0 || y1<=y0)return;
+    c.viewW=r->width;c.viewH=r->height;c.viewX=r->viewX;c.viewY=r->viewY;c.viewZ=r->viewZ;
+    c.floorZ=r->effFloor;c.ceilZ=r->effCeil;c.sinA=r->viewPlane[3];c.cosA=r->viewPlane[4];c.perTile=!uniform;
+    trap_Flat(&c,r->framebuffer+(ptrdiff_t)c.pitch*y0+c.x,tiles);
 }
-
-/* 0x0003b79c Perspective-correct floor (y >= height/2) or ceiling row. */
-void Render_drawFlatRow(Render *render, int x, int y, void *tex64, int width, int mode)
-{
-	int vx16 = rshl(render->viewX, 16);
-	int vy16 = rshl(render->viewY, 16);
-	int y2 = y * 2;
-	int x2 = x * 2;
-	int viewW = render->width;
-	int sinA = render->viewPlane[3];
-	int cosA = render->viewPlane[4];
-	int dz, rows, dist, k, du, dv, center;
-
-	if (render->height <= y2) { /* floor */
-		dz = render->viewZ - render->effFloor;
-		rows = y2 - render->height;
-	} else { /* ceiling */
-		dz = render->effCeil - render->viewZ;
-		rows = render->height - y2;
-	}
-	/* distance to the row on the plane, then per-pixel world step */
-	dist = rmul(viewW, rshl(dz, 3)) / (rows + 1);
-	k = rshl(dist, 19) / rshl(viewW, 5);
-	dv = rmul(k >> 8, cosA >> 8);
-	du = rmul(sinA >> 8, k >> 8);
-	center = x2 - viewW + 1;
-
-	Render_drawFlatSpan(render, x2 >> 1, y2 >> 1, tex64,
-	                    vx16 + (rmul(cosA, dist) >> 3) + (rmul(du, center) >> 1),
-	                    vy16 + (rmul(-sinA, dist) >> 3) + (rmul(dv, center) >> 1),
-	                    du, dv, width, mode);
+void Render_drawFloorCeiling(Render *r) {
+    int y=r->clipY1, end=r->clipY2-y, half=r->centerY;
+    if(y<half) { submitPlane(r,r->ceilTiles,y,half,r->ceilUniform);y=half; }
+    submitPlane(r,r->floorTiles,y,end,r->floorUniform);
 }
-
-/* 0x000119c4 Fill the view with ceiling rows (above centerY) then floor rows. */
-void Render_drawFloorCeiling(Render *render)
-{
-	int x = render->clipX1;
-	int y = render->clipY1;
-	int width = render->clipX2 - x;
-	int yEnd = render->clipY2 - y;
-
-	for (; y < render->centerY; y++)
-		Render_drawFlatRow(render, x, y, render->ceilTiles, width, render->ceilUniform == 0);
-	for (; y < yEnd; y++)
-		Render_drawFlatRow(render, x, y, render->floorTiles, width, render->floorUniform == 0);
-}
-
 /* ======================================================================
  * Bitshapes (sprites as column run lists)
  *
@@ -450,6 +154,15 @@ void Render_draw2DSprite(Render *render, int sprite, int frame, int x, int y, in
 	texBase = (int)(render->shapeSpans[ofs] | ((uint32_t)(render->shapeSpans[ofs + 1] & ~0xc000u) << 16));
 	col0 = shape[ofs + 2];
 	col1 = shape[ofs + 3];
+    if(a==0 && blend==0){
+        oeHdSprite_t hd;memset(&hd,0,sizeof(hd));
+        hd.source=Hw_sourceOf(OE_HWSRC_SPRITE,(int)(render->curTexels-render->texelPages)+texBase);
+        hd.x=x;hd.y=y;hd.drawW=hd.drawH=(int)((long long)k*88*scale>>16);
+        hd.width=width;hd.height=render->height;hd.pitch=render->fbDib->nPitch>>1;hd.flip=flip;
+        if(flip)hd.x=x+(int)((long long)k*(col0+col1-88)*scale>>16)+1;
+        if(hd.source && trap_HdSprite(&hd,render->framebuffer))return;
+    }
+
 	xs = x + (rmul(rmul(k, col0), scale) >> 16);
 	xe = x + (rmul(rmul(k, col1), scale) >> 16);
 	numCols = col1 - col0;
@@ -524,237 +237,36 @@ int Render_getShapeWidth(Render *r, int idx)
  * ==================================================================== */
 
 /* saturating add of an already-scaled source: clear low bits, add, smear carries */
-static int blend_saturate(uint32_t sum)
-{
-	uint32_t carry = sum & 0x10820;
-	return (int)((((sum & ~0x821u) | (carry >> 1) | (carry >> 2) | (carry >> 3))) & ~0x10000u);
+void Render_drawImage(Render *render,Image *img,int dx,int dy,int sx,int sy,int w,int h,int blend,int arg) {
+    IBitmap fallback,*source;IBitmap *dst=Brew_screen();short key[2];
+    if(!img || !dst)return;
+    source=img->bitmap;
+    if((!source || source->scale==1) && img->dib) { memset(&fallback,0,sizeof(fallback));fallback.transparent=source?source->transparent:0xf81f;fallback.px=(uint16_t *)img->dib->pBmp;fallback.pitch=img->dib->nPitch>>1;fallback.width=img->width;fallback.height=img->height;fallback.scale=1;source=&fallback; }
+    if(!source)return;
+    key[0]=(short)render->blendArg;key[1]=(short)render->blendArg2;
+    Brew_renderImage(dst,source,dx,dy,sx,sy,w,h,2,blend,img->transparent,key);
 }
-static int blend_add25(int dst, int src, int arg) /* 0x00007f80 mode 7 */
-{
-	(void)arg;
-	return blend_saturate((uint32_t)(dst & ~0x821) + ((uint32_t)(src & ~0x38e4) >> 2));
-}
-static int blend_add50(int dst, int src, int arg) /* 0x00007fbc mode 6 */
-{
-	(void)arg;
-	return blend_saturate((uint32_t)(dst & ~0x821) + ((uint32_t)(src & ~0x1862) >> 1));
-}
-static int blend_add75(int dst, int src, int arg) /* 0x00007ff8 mode 5 */
-{
-	uint32_t sum = (uint32_t)(dst & ~0x821) + ((uint32_t)(src & ~0x1862) >> 1) + ((uint32_t)(src & ~0x38e4) >> 2);
-	uint32_t carry = sum & 0x10820;
-	(void)arg;
-	return (int)(((sum & ~0x821u) | (carry >> 1) | (carry >> 2) | (carry >> 3)) & ~0x30000u);
-}
-static int blend_add(int dst, int src, int arg) /* 0x00008040 mode 4 */
-{
-	(void)arg;
-	return blend_saturate((uint32_t)(dst & ~0x821) + (uint32_t)(src & ~0x821));
-}
-static int blend_mix25(int dst, int src, int arg) /* 0x0000807c mode 1: 3/4 dst + 1/4 src */
-{
-	(void)arg;
-	return (int)((((uint32_t)(dst & ~0x820) >> 1) + ((uint32_t)(dst & ~0x1860) >> 2) +
-	              ((uint32_t)(src & ~0x1860) >> 2)) & ~0x10000u);
-}
-static int blend_mix50(int dst, int src, int arg) /* 0x000080a4 mode 2 */
-{
-	(void)arg;
-	return (int)(((uint32_t)(dst & ~0x820) >> 1) + ((uint32_t)(src & ~0x820) >> 1));
-}
-static int blend_mix75(int dst, int src, int arg) /* 0x000080b8 mode 3: 1/4 dst + 3/4 src */
-{
-	(void)arg;
-	return (int)((((uint32_t)(dst & ~0x1860) >> 2) + ((uint32_t)(src & ~0x820) >> 1) +
-	              ((uint32_t)(src & ~0x1860) >> 2)) & ~0x10000u);
-}
-/* 0x000080e0 mode 10: replace colour pair[0] by pair[1] (Render.blendArg/blendArg2) */
-static uint16_t g_replacePair[2];
-static int blend_replace(int dst, int src, int arg)
-{
-	(void)dst; (void)arg;
-	return (g_replacePair[0] == (uint16_t)src) ? g_replacePair[1] : src;
-}
-static int blend_mul(int dst, int src, int arg) /* 0x000080f4 mode 11 */
-{
-	(void)arg;
-	return Color565_mul(dst, src);
-}
-
-/* 0x00031d4c Draw part of an image at screen (dx, dy): blend 0/8/9 = plain
- * blit (colour-keyed if the image is transparent), 1..7/10/11 per-pixel
- * blend into the screen, 12 = nothing. */
-void Render_drawImage(Render *render, Image *img, int dx, int dy, int sx, int sy, int w, int h, int blend, int arg)
-{
-	Canvas *canvas = g_app->canvas;
-	int (*fn)(int dst, int src, int arg);
-	const uint8_t *srcBits;
-	int srcPitch, dstPitch, i, j;
-
-	if (dx < 0) {
-		w += dx;
-		sx -= dx;
-		dx = 0;
-	} else if (canvas->screenRect[2] < dx) {
-		return;
-	}
-	if (dx + w > canvas->screenRect[2])
-		w = canvas->screenRect[2] - dx;
-	if (dy < 0) { /* note: the original does not move sy here */
-		h += dy;
-		dy = 0;
-	} else if (canvas->screenRect[3] < dy) {
-		return;
-	}
-	if (dy + h > canvas->screenRect[3])
-		h = canvas->screenRect[3] - dy;
-
-	switch (blend) {
-	case 1: fn = blend_mix25; break;
-	case 2: fn = blend_mix50; break;
-	case 3: fn = blend_mix75; break;
-	case 4: fn = blend_add; break;
-	case 5: fn = blend_add75; break;
-	case 6: fn = blend_add50; break;
-	case 7: fn = blend_add25; break;
-	case 10:
-		/* the original passes a pointer to a colour pair; callers pass 0,
-		 * which selects Render.blendArg/blendArg2 */
-		if (arg != 0)
-			OE2_UNIMPLEMENTED("Render_drawImage mode 10 with an explicit colour pair");
-		g_replacePair[0] = (uint16_t)render->blendArg;
-		g_replacePair[1] = (uint16_t)render->blendArg2;
-		fn = blend_replace;
-		break;
-	case 11: fn = blend_mul; break;
-	case 12: return;
-	default: { /* 0, 8, 9 and anything else: IBITMAP_BltIn */
-		IBitmap *dst = g_app->deviceBitmap ? g_app->deviceBitmap : Brew_screen();
-		if (img->bitmap == NULL)
-			return; /* the original fell back to the image's IDIB */
-		IBITMAP_BltIn(dst, dx, dy, w, h, img->bitmap, sx, sy,
-		              img->transparent == 0 ? AEE_RO_COPY : AEE_RO_TRANSPARENT);
-		return;
-	}
-	}
-
-	if (img->bitmap != NULL && img->bitmap->scale != 1 && Brew_screen() != NULL) {
-		/* port: a mod's HD picture (Brew_hdBitmap), blended at the screen's resolution */
-		IBitmap *scr = Brew_screen();
-		int s = scr->scale, r, k;
-		for (j = 0; j < h; j++) {
-			for (r = 0; r < s; r++) {
-				uint16_t *d = scr->px + ((dy + j) * s + r) * scr->pitch + dx * s;
-				for (i = 0; i < w; i++) {
-					for (k = 0; k < s; k++, d++) {
-						uint16_t v = Brew_hdPixel(img->bitmap, sx + i, sy + j, k, r, s);
-						if (img->transparent == 0 || v != 0xf81f)
-							*d = (uint16_t)fn(*d, v, arg);
-					}
-				}
-			}
-		}
-		return;
-	}
-	/* the original reads the source through the image's IDIB */
-	if (img->dib != NULL) {
-		srcBits = img->dib->pBmp;
-		srcPitch = img->dib->nPitch >> 1;
-	} else if (img->bitmap != NULL) {
-		srcBits = (const uint8_t *)img->bitmap->px;
-		srcPitch = img->bitmap->pitch;
-	} else {
-		return;
-	}
-	dstPitch = render->fbDib->nPitch >> 1;
-
-	if (Brew_screenScale() > 1) {
-		/* HD screen: each source pixel blends into a scale x scale block */
-		int s = Brew_screenScale(), r, k;
-		for (j = 0; j < h; j++) {
-			const uint16_t *src = (const uint16_t *)srcBits + rmul(srcPitch, sy + j) + sx;
-			for (r = 0; r < s; r++) {
-				uint16_t *d = (uint16_t *)render->fbDib->pBmp + (ptrdiff_t)dstPitch * ((dy + j) * s + r) + dx * s;
-				for (i = 0; i < w; i++, d += s) {
-					if (img->transparent != 0 && src[i] == 0xf81f)
-						continue;
-					for (k = 0; k < s; k++)
-						d[k] = (uint16_t)fn(d[k], src[i], arg);
-				}
-			}
-		}
-		return;
-	}
-
-	for (i = 0; i < w; i++) {
-		const uint16_t *s = (const uint16_t *)srcBits + rmul(srcPitch, sy) + sx + i;
-		uint16_t *d = (uint16_t *)render->fbDib->pBmp + rmul(dstPitch, dy) + dx + i;
-		for (j = 0; j < h; j++) {
-			if (img->transparent == 0 || *s != 0xf81f)
-				*d = (uint16_t)fn(*d, *s, arg);
-			d += dstPitch;
-			s += srcPitch;
-		}
-	}
-}
-
 /* ======================================================================
  * Whole-view effects
  * ==================================================================== */
 
-static inline uint32_t fb_read(const uint8_t *p)
-{
-	return (uint32_t)p[0] | ((uint32_t)p[1] << 8);
-}
-static inline void fb_write(uint8_t *p, uint32_t c)
-{
-	p[0] = (uint8_t)c;
-	p[1] = (uint8_t)(c >> 8);
-}
 
 /* 0x00018ca4 Darken the 3D view: clamp every channel to `level` (0..255). */
 void Render_fadeFramebuffer(Render *render, int level)
 {
-	IDIB *dib = render->fbDib;
-	int base = rmul(dib->nPitch, render->fbOffsetY) + render->fbOffsetX * 2;
-	uint32_t max5 = (uint32_t)level >> 3;
-	uint32_t max6 = (uint32_t)level >> 2;
-	int x, y;
-
-	for (y = 0; y < render->height; y++) {
-		for (x = 0; x < render->width; x++) {
-			uint8_t *p = dib->pBmp + rmul(y, dib->nPitch) + x * 2 + base;
-			uint32_t c = fb_read(p);
-			uint32_t red = c >> 11, green = (c >> 5) & 0x3f, blue = c & 0x1f;
-			if (red > max5) red = max5;
-			if (green > max6) green = max6;
-			if (blue > max5) blue = max5;
-			fb_write(p, (red << 11) | (green << 5) | blue);
-		}
-	}
-	Hw_fadeScene(level);   /* port: the GPU's view darkens the same way */
+    oeRaster_t c;memset(&c,0,sizeof(c));c.operation=OE_RASTER_FADE;c.dstScale=1;
+    c.dstW=render->width;c.dstH=render->height;c.dstPitch=render->fbDib->nPitch>>1;c.w=c.dstW;c.h=c.dstH;
+    c.color=level;
+    trap_Raster(&c,(unsigned short *)(render->fbDib->pBmp+render->fbDib->nPitch*render->fbOffsetY+render->fbOffsetX*2),NULL);
+    Hw_fadeScene(level);
 }
-
 /* 0x00030f08 Purple tint over the 3D view (red +10, blue +14, saturating). */
 void Render_tintScreen(Render *render)
 {
-	IDIB *dib = render->fbDib;
-	int base = rmul(dib->nPitch, render->fbOffsetY) + render->fbOffsetX * 2;
-	int x, y;
-
-	for (y = 0; y < render->height; y++) {
-		for (x = 0; x < render->width; x++) {
-			uint8_t *p = dib->pBmp + rmul(y, dib->nPitch) + x * 2 + base;
-			uint32_t c = fb_read(p);
-			uint32_t red = (c >> 11) + 10;
-			uint32_t blue = (c & 0x1f) + 14;
-			if (red > 0x1f) red = 0x1f;
-			if (blue > 0x1f) blue = 0x1f;
-			fb_write(p, (red << 11) | (((c >> 5) & 0x3f) << 5) | blue);
-		}
-	}
+    oeRaster_t c;memset(&c,0,sizeof(c));c.operation=OE_RASTER_TINT;c.dstScale=1;
+    c.dstW=render->width;c.dstH=render->height;c.dstPitch=render->fbDib->nPitch>>1;c.w=c.dstW;c.h=c.dstH;
+    trap_Raster(&c,(unsigned short *)(render->fbDib->pBmp+render->fbDib->nPitch*render->fbOffsetY+render->fbOffsetX*2),NULL);
 }
-
 /* 0x00039c8c Colour pair used by Render_drawImage mode 10 (find, replace). */
 void Render_setBlendColors(Render *render, int a, int b)
 {

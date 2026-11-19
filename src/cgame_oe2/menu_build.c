@@ -53,6 +53,11 @@ static void addText(Menu *m, String *text, int flags)
 	String_dtor(&empty, 0);
 }
 
+static void addLanguageRow(Menu *m,const char *key,const char *fallback) {
+    String text;String_ctor(&text);String_appendCStr_40274(&text,(char *)Loc_Label(key,fallback));
+    addText(m,&text,!strcmp(key,"ui.language") ? 0 : 8);String_dtor(&text,0);
+}
+
 static void addId(Menu *m, int textId, int flags)
 {
 	String empty;
@@ -792,6 +797,8 @@ static void buildOptions(Menu *menu, MenuSystem *ms, int menuId)
 		String_dtor(&b, 0);
 		String_dtor(&a, 0);
 	}
+    if (menuId == 0x11)
+        addLanguageRow(menu,"ui.language","Language");
 }
 
 /* 100 in-game menu; inventory, quest log and map are disabled in familiar form
@@ -959,7 +966,14 @@ void Menu_initMenu(Menu *menu, int menuId)
 		buildLevelDone(menu, ms);
 		break;
 
-	case 3: /* main menu */
+	case 80:
+        ms->type=4;ms->backMenu=0x11;MenuSystem_loadMainImages();ms->imgBG=&ms->imgLogo;
+        addLanguageRow(menu,"ui.original","Original (BAR)");
+        addLanguageRow(menu,"ui.english","English");
+        addLanguageRow(menu,"ui.russian","Russian");
+        addLanguageRow(menu,"ui.back","Back");
+        break;
+    case 3: /* main menu */
 		ms->type = 4;
 		ms->backMenu = -1;
 		MenuSystem_loadMainImages();

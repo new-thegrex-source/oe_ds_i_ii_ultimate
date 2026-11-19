@@ -235,6 +235,9 @@ qboolean CL_UIKeyEvent( int key, qboolean down ) {
 	if ( !uivm || !( Key_GetCatcher() & KEYCATCH_UI ) || ( Key_GetCatcher() & KEYCATCH_CONSOLE ) ) {
 		return qfalse;
 	}
+	/* Launcher menus consume keys before game bindings are evaluated. */
+	if (key == K_JOY1 || key == K_JOY8 || key == K_JOY23) key=K_ENTER;
+	else if (key == K_JOY2 || key == K_JOY7) key=K_ESCAPE;
 	CL_UICall( UI_KEY_EVENT, key, down, 0 );
 	cls.forceRedraw = qtrue;
 	return qtrue;

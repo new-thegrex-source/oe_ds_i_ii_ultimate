@@ -33,6 +33,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "q_shared.h"
 #include "qcommon.h"
 #include "unzip.h"
+#include "../oe/oe_local.h"
 
 /*
 =============================================================================
@@ -245,13 +246,16 @@ static  cvar_t          *fs_apppath;
 static	cvar_t		*fs_basepath;
 static	cvar_t		*fs_basegame;
 static	cvar_t		*fs_gamedirvar;
+static char fs_languageUsed[64];
+static qboolean fs_externalLocalizationUsed;
 static	cvar_t		*fs_usepk3;			// oe-client: 0 leaves the .pk3 files out of the search path
 static	int			fs_pk3sUsed = 1;	// what the current search path was built with
 static	searchpath_t	*fs_searchpaths;
 static	int			fs_readCount;			// total bytes read
 static	int			fs_loadCount;			// total files read
 static	int			fs_loadStack;			// total files in memory
-static	int			fs_packFiles = 0;		// total number of files in packs
+static	int			fs_packFiles = 0;
+		// total number of files in packs
 
 static int fs_checksumFeed;
 
@@ -2528,13 +2532,30 @@ void FS_Which_f( void ) {
 //===========================================================================
 
 
+/* Reserved locale prefix: 2/3 language letters, '-', 2 region letters
+ * (or 3 region digits), '-'. E.g. ru-RU-fonts.pk3, en-US-localization.pk3. */
+static int FS_LocalePrefix(const char *name) {
+    int i=0, start;
+    while ((name[i]>='a' && name[i]<='z') || (name[i]>='A' && name[i]<='Z')) i++;
+    if ((i!=2 && i!=3) || name[i]!='-') return 0;
+    start=++i;
+    while ((name[i]>='a' && name[i]<='z') || (name[i]>='A' && name[i]<='Z')) i++;
+    if(i-start==2 && (name[i]=='-' || name[i]=='.')) return i;
+    i=start;
+    while(name[i]>='0' && name[i]<='9') i++;
+    return i-start==3 && (name[i]=='-' || name[i]=='.') ? i : 0;
+}
+
 static int QDECL paksort( const void *a, const void *b ) {
 	char	*aa, *bb;
 
 	aa = *(char **)a;
 	bb = *(char **)b;
 
-	return FS_PathCmp( aa, bb );
+	/* Packs are prepended: load language packs last, above ordinary packs. */
+    if (!!FS_LocalePrefix(aa) != !!FS_LocalePrefix(bb))
+        return FS_LocalePrefix(aa) ? 1 : -1;
+    return FS_PathCmp( aa, bb );
 }
 
 /*
@@ -2587,7 +2608,13 @@ void FS_AddGameDirectory( const char *path, const char *dir ) {
 	qsort( pakfiles, numfiles, sizeof(char*), paksort );
 
 	for ( i = 0 ; i < numfiles ; i++ ) {
-		pakfile = FS_BuildOSPath( path, dir, pakfiles[i] );
+		{
+            int prefix = FS_LocalePrefix(pakfiles[i]);
+            if (prefix && (!fs_externalLocalizationUsed ||
+                prefix != (int)strlen(fs_languageUsed) ||
+                Q_stricmpn(pakfiles[i], fs_languageUsed, prefix))) continue;
+        }
+        pakfile = FS_BuildOSPath( path, dir, pakfiles[i] );
 		if ( ( pak = FS_LoadZipFile( pakfile, pakfiles[i] ) ) == 0 )
 			continue;
 		// store the game name for downloading
@@ -2862,6 +2889,11 @@ static void FS_Startup( const char *gameName )
 	Com_Printf( "----- FS_Startup -----\n" );
 
 	fs_packFiles = 0;
+    Cvar_SyncLanguage();
+    if (!OE_GameRunning()) {
+        fs_externalLocalizationUsed = Cvar_VariableIntegerValue("fs_externalLocalization") != 0;
+        Q_strncpyz(fs_languageUsed, Cvar_VariableString("cl_language"), sizeof(fs_languageUsed));
+    }
 
 	fs_debug = Cvar_Get( "fs_debug", "0", 0 );
 	fs_basepath = Cvar_Get ("fs_basepath", Sys_DefaultInstallPath(), CVAR_INIT );
@@ -3304,6 +3336,8 @@ void FS_InitFilesystem( void ) {
 	Com_StartupVariable( "fs_homepath" );
 	Com_StartupVariable( "fs_game" );
 	Com_StartupVariable( "fs_usepk3" );
+	Com_StartupVariable("fs_externalLocalization");
+	Com_StartupVariable("cl_language");
 
 	// try to start up normally (oe-client: no default.cfg is needed, the
 	// game folder holds the user's .bar/.mod and the game module)
@@ -3323,7 +3357,10 @@ read at startup, or the console): build it again. Returns qtrue if it did.
 ================
 */
 qboolean FS_CheckUsePk3( void ) {
-	if ( !fs_usepk3 || ( fs_usepk3->integer != 0 ) == fs_pk3sUsed ) {
+	qboolean languageChanged = !OE_GameRunning() &&
+        ((Cvar_VariableIntegerValue("fs_externalLocalization") != 0) != fs_externalLocalizationUsed ||
+         Q_stricmp(fs_languageUsed, Cvar_VariableString("cl_language")));
+    if ( !fs_usepk3 || (( fs_usepk3->integer != 0 ) == fs_pk3sUsed && !languageChanged) ) {
 		return qfalse;
 	}
 	Com_Printf( "fs_usepk3 %d: %s the .pk3 files\n", fs_usepk3->integer, fs_usepk3->integer ? "using" : "leaving out" );

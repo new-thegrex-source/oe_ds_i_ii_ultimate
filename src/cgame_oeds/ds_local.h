@@ -42,7 +42,7 @@ enum {
 };
 int			DsScript_brewOp(int dsOp);
 
-/* ds_spells.c: the wand spells' circle (the DS touch screen's), on Q and the mouse */
+/* ds_spells.c: the wand spells' circle, opened with Q and controlled by the arrow keys */
 int			DsSpells_open(void);					/* the circle is up */
 void		DsSpells_toggle(Canvas *cv);			/* Q in play */
 int			DsSpells_key(Canvas *cv, int avk);		/* a key while it is up */

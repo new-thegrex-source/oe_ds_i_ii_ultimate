@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <ProjectGuid>{C07107FD-9F10-4862-97FC-57962AEAEDCF}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>renderer_dx12_rtx</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="oe.props" />
+  </ImportGroup>
+  <PropertyGroup>
+    <OutDir>$(OeOutDir)</OutDir>
+    <TargetName>renderer_dx12_RTXx86_64</TargetName>
+    <TargetExt>.dll</TargetExt>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>RENDERER_DLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(OeRoot)src\qcommon;$(OeRoot)src\renderer;$(OeRoot)src\renderer_dx12_rtx;$(OeRoot)src\renderer_dx12_rtx\d3d12;$(OeRoot)src;$(SDL2Dir)include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>d3d12.lib;dxgi.lib;dxguid.lib;$(OeRoot)src\renderer_dx12_rtx\libs\dxcompiler.lib;$(SDL2LibDir)SDL2.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <ModuleDefinitionFile>$(OeRoot)src\renderer_dx12_rtx\ref_trin.def</ModuleDefinitionFile>
+
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>RENDERER_DLL;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(OeRoot)src\qcommon;$(OeRoot)src\renderer;$(OeRoot)src\renderer_dx12_rtx;$(OeRoot)src\renderer_dx12_rtx\d3d12;$(OeRoot)src;$(SDL2Dir)include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>d3d12.lib;dxgi.lib;dxguid.lib;$(OeRoot)src\renderer_dx12_rtx\libs\dxcompiler.lib;$(SDL2LibDir)SDL2.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <ModuleDefinitionFile>$(OeRoot)src\renderer_dx12_rtx\ref_trin.def</ModuleDefinitionFile>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\src\renderer_dx12_rtx\tr_init_dx12_rtx.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\src\renderer_dx12_rtx\dxrt_qcommon.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\src\qcommon\q_math.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\src\renderer_dx12_rtx\dxrt_bsp_load.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\renderer_dx12_rtx\dxrt_bridge.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\d3d12_local.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\d3dx12.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\DXRHelper.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\DXSampleHelper.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\ImagePacker.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\tinydx.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\nv_helpers_dx12\BottomLevelASGenerator.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\nv_helpers_dx12\RaytracingPipelineGenerator.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\nv_helpers_dx12\RootSignatureGenerator.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\nv_helpers_dx12\ShaderBindingTableGenerator.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\nv_helpers_dx12\TopLevelASGenerator.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\math\vectormath.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_clear.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_composite.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_main.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_raytrace_cleanup.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_raytrace_entities.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_raytrace_lights.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_raytrace_mega.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_raytrace_mesh.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_ui.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\tinydx.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\ImagePacker.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\nv_helpers_dx12\BottomLevelASGenerator.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\nv_helpers_dx12\RaytracingPipelineGenerator.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\nv_helpers_dx12\RootSignatureGenerator.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\nv_helpers_dx12\ShaderBindingTableGenerator.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\nv_helpers_dx12\TopLevelASGenerator.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\math\matrix.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\ref_trin.def" />
+  </ItemGroup>
+  <Target Name="CopyDX12RTXRuntimeAssets" AfterTargets="Build">
+    <ItemGroup>
+      <DxrtShader Include="$(OeRoot)src\renderer_dx12_rtx\shaders\**\*.*" />
+    </ItemGroup>
+    <MakeDir Directories="$(OeOutDir)base\shaders" />
+    <Copy SourceFiles="@(DxrtShader)" DestinationFiles="@(DxrtShader->'$(OeOutDir)base\shaders\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(OeRoot)libs\dxc\dxcompiler.dll;$(OeRoot)libs\dxc\dxil.dll" DestinationFolder="$(OeOutDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

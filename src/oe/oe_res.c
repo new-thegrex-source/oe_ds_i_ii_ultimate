@@ -22,6 +22,7 @@
  * Tremulous' data pk3), laid into the games' font sheets.
  */
 #include "oe_local.h"
+#include "../renderer/tr_oe_raster.h"
 #include "../zlib/zlib.h"
 
 #define MAX_OVERRIDES	1024
@@ -39,8 +40,12 @@ typedef struct {
 static const bar_t		*resBar;
 static qboolean			resQvm;
 static overrideList_t	resOverrides;
+static overrideList_t	soundOverrides;
+static overrideList_t languageOverrides;
+static overrideList_t dsTexelOverrides;
 static overrideList_t	texelOverrides[4];	/* by OE_HWSRC_* */
 static cvar_t			*oe_useidtech3fonts;
+static cvar_t			*s_oe_sndOverride;
 
 /* the last picture made for OE_ResImage (asked twice: size, then pixels) */
 static struct {
@@ -167,12 +172,69 @@ static int OE_TexelKeyOf( const char *key ) {
 	return *p ? atoi( p ) : -1;
 }
 
+/* DS exports identify a texture/palette pair, independent of shader animation. */
+static int OE_DsTexelKeyOf( const char *key ) {
+    int tex, pal, used = 0;
+    char upper[MAX_QPATH];
+    Q_strncpyz(upper, key, sizeof(upper));
+    Q_strupr(upper);
+    if (sscanf(upper, "TEX%d_PAL%d%n", &tex, &pal, &used) != 2 ||
+        upper[used] || tex < 0 || tex > 4095 || pal < 0 || pal > 4095) return -1;
+    return (tex << 12) | pal;
+}
+
+const char *OE_DsTexelOverride( int tex, int pal ) {
+    if (tex < 0 || tex > 4095 || pal < 0 || pal > 4095) return NULL;
+    return OE_ResLookup(&dsTexelOverrides, (tex << 12) | pal);
+}
+
+typedef struct {int source,w,h,stamp;byte *rgba;} hdSpriteCache_t;
+static hdSpriteCache_t hdSprites[16];
+static int hdSpriteStamp;
+static void OE_ClearHdSprites(void){
+    int i;CL_HwDiscardSprites();for(i=0;i<16;i++){if(hdSprites[i].rgba)Z_Free(hdSprites[i].rgba);}
+    memset(hdSprites,0,sizeof(hdSprites));hdSpriteStamp=0;
+}
+int OE_HdSprite(const oeHdSprite_t *cmd,unsigned short *dst){
+    const char *path=OE_TexelOverride(cmd->source);int i,slot=0;
+    hdSpriteCache_t *cache;
+    if(!path||!path[0]||resQvm)return 0;
+    for(i=0;i<16;i++){
+        if(hdSprites[i].source==cmd->source){slot=i;break;}
+        if(hdSprites[i].stamp<hdSprites[slot].stamp)slot=i;
+    }
+    cache=&hdSprites[slot];
+    if(cache->source!=cmd->source){
+        if(cache->rgba){CL_HwSpriteBarrier();Z_Free(cache->rgba);}memset(cache,0,sizeof(*cache));cache->source=cmd->source;
+        cache->rgba=CL_LoadImageRGBA(path,&cache->w,&cache->h);
+        if(cache->rgba)Com_DPrintf("HD first-person sprite: %s (%dx%d)\n",path,cache->w,cache->h);
+    }
+    cache->stamp=++hdSpriteStamp;
+    if(!cache->rgba||cache->w<=88||cache->h<=88)return 0;
+    if(CL_HwGpuSprite(cmd,dst,cache->rgba,cache->w,cache->h))return 1;
+    {int start=Sys_Milliseconds();R_OE_HdSprite(cmd,dst,cache->rgba,cache->w,cache->h);OE_RenderMetric(2,Sys_Milliseconds()-start);}return 1;
+}
+
 static void OE_ResRead( void ) {
+    OE_ClearHdSprites();
 	static const char *texelFiles[4] = { NULL, "WTEXELS.txt", "STEXELS.txt", "FTEXELS.txt" };
 	int k;
 
+	if ( !s_oe_sndOverride )
+		s_oe_sndOverride = Cvar_Get( "s_oe_sndOverride", "0", CVAR_ARCHIVE | CVAR_LATCH );
 	resCache.resId = -1;
 	OE_ResReadList( "overrides.txt", &resOverrides, OE_ResKeyOf );
+	OE_ResFreeList( &soundOverrides );
+	if ( s_oe_sndOverride && s_oe_sndOverride->integer ) {
+		OE_ResReadList( "sound/overrides.txt", &soundOverrides, OE_ResKeyOf );
+		Com_Printf( "s_oe_sndOverride: enabled (%d WAV replacements)\n", soundOverrides.count );
+	} else {
+		Com_Printf( "s_oe_sndOverride: disabled; using original BAR/MOD sounds\n" );
+	}
+    OE_ResReadList("DSTEXELS.txt", &dsTexelOverrides, OE_DsTexelKeyOf);
+    OE_ResFreeList(&languageOverrides);
+    if (Cvar_VariableIntegerValue("fs_externalLocalization"))
+        OE_ResReadList("localization/overrides.txt", &languageOverrides, OE_ResKeyOf);
 	for ( k = OE_HWSRC_WALL; k <= OE_HWSRC_FLAT; k++ ) {
 		OE_ResReadList( texelFiles[k], &texelOverrides[k], OE_TexelKeyOf );
 	}
@@ -180,14 +242,19 @@ static void OE_ResRead( void ) {
 
 void OE_ResInit( const bar_t *bar, qboolean qvm ) {
 	oe_useidtech3fonts = Cvar_Get( "oe_useidtech3fonts", "0", CVAR_ARCHIVE | CVAR_LATCH );
+	s_oe_sndOverride = Cvar_Get( "s_oe_sndOverride", "0", CVAR_ARCHIVE | CVAR_LATCH );
 	resBar = bar;
 	resQvm = qvm;
 	OE_ResRead();
 }
 
 void OE_ResShutdown( void ) {
+    OE_ClearHdSprites();
 	int k;
 	OE_ResFreeList( &resOverrides );
+	OE_ResFreeList( &soundOverrides );
+    OE_ResFreeList(&dsTexelOverrides);
+    OE_ResFreeList(&languageOverrides);
 	for ( k = 0; k < 4; k++ ) {
 		OE_ResFreeList( &texelOverrides[k] );
 	}
@@ -197,6 +264,7 @@ void OE_ResShutdown( void ) {
 	resCache.px = NULL;
 	resCache.resId = -1;
 	resBar = NULL;
+	s_oe_sndOverride = NULL;
 }
 
 void OE_FilesChanged( void ) {
@@ -216,17 +284,26 @@ const char *OE_ResOverride( int resId ) {
 	if ( !resBar || OE_ResIsImage( resId ) ) {
 		return NULL;	/* pictures are shown through OE_ResImage, the game keeps the original's size */
 	}
-	return OE_ResLookup( &resOverrides, resId );
+	{
+        const char *path = OE_ResLookup(&languageOverrides, resId);
+		if ( path ) return path;
+		path = OE_ResLookup(&soundOverrides, resId);
+		return path ? path : OE_ResLookup(&resOverrides, resId);
+    }
 }
 
 /* pictures shown from other ones (overrides of .bmp resources, the id Tech 3 font): the game
  * screen should then be drawn at the window's resolution, or they would gain nothing */
 qboolean OE_ResWantsHd( void ) {
 	int i;
+    if(texelOverrides[OE_HWSRC_SPRITE].count)return qtrue;
 	if ( oe_useidtech3fonts && oe_useidtech3fonts->integer ) {
 		return qtrue;
 	}
-	for ( i = 0; i < resOverrides.count; i++ ) {
+	for (i=0; i<languageOverrides.count; i++) {
+        if (OE_ResIsImage(languageOverrides.list[i].key)) return qtrue;
+    }
+    for ( i = 0; i < resOverrides.count; i++ ) {
 		if ( OE_ResIsImage( resOverrides.list[i].key ) ) {
 			return qtrue;
 		}
@@ -512,11 +589,12 @@ static unsigned short *OE_ResIdTech3Font( int resId, int t, int *outW, int *outH
 
 /* the picture shown for resId at screen scale t, sized a whole multiple of the original (W*s x H*s, s <= t) */
 static unsigned short *OE_ResMakeImage( int resId, int t, int *outW, int *outH ) {
-	const char *path = OE_ResLookup( &resOverrides, resId );
+	const char *path = OE_ResLookup( &languageOverrides, resId );
 	byte *pic, *orig;
 	int w, h, ow, oh, s;
 	unsigned short *out;
 
+    if (!path) path = OE_ResLookup(&resOverrides, resId);
 	if ( !path ) {
 		if ( oe_useidtech3fonts && oe_useidtech3fonts->integer && OE_ResFontOf( resId ) ) {
 			return OE_ResIdTech3Font( resId, t, outW, outH );
@@ -532,6 +610,9 @@ static unsigned short *OE_ResMakeImage( int resId, int t, int *outW, int *outH )
 		return NULL;
 	}
 	Z_Free( orig );
+    /* Accept ten-row font atlases without squeezing their new glyph rows. */
+    if (OE_ResFontOf(resId) && oh%7==0 && (long long)h*ow*7==(long long)w*oh*10)
+        oh=oh/7*10;
 	/* as many device pixels per game pixel as the picture has (rounded), at most the screen's */
 	s = ( w + ow / 2 ) / ow;
 	if ( s > t ) {

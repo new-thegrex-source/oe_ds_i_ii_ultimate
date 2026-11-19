@@ -9,6 +9,7 @@
  * and the developer commands.
  */
 #include <stdio.h>
+#include "ds_ui.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -204,7 +205,14 @@ int OeGame_consoleCommand(void)
 	if (!app)
 		return 0;
 	trap_Argv(0, cmd, sizeof(cmd));
-	if (!strcmp(cmd, "pipestatus")) {
+	if(!strcmp(cmd,"dscollectibles")) {
+        g_app->player->dsCollectibles=(unsigned)argi(1)&0x7fff;
+    } else if(!strcmp(cmd,"dsgallery")) {
+        DsGallery_open(argi(1));Canvas_setState(g_app->canvas,2);
+        MenuSystem_setMenu(g_app->menuSystem,DS_GALLERY_VIEW);
+    } else if(!strcmp(cmd,"dshud_test")) {
+        Canvas_setState(g_app->canvas,3);
+    } else if (!strcmp(cmd, "pipestatus")) {
 		pipe_status(argi(1));
 	} else if (!strcmp(cmd, "god")) {
 		g_app->player->god = 1;

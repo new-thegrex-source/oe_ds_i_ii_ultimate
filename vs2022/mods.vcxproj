@@ -1,0 +1,21 @@
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+<ItemGroup Label="ProjectConfigurations">
+<ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+<ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+</ItemGroup>
+<PropertyGroup><ProjectGuid>{588D800D-8915-4FCF-B220-01843CC96837}</ProjectGuid><WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion></PropertyGroup>
+<Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+<PropertyGroup><ConfigurationType>Makefile</ConfigurationType><PlatformToolset>v143</PlatformToolset></PropertyGroup>
+<Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+<PropertyGroup>
+<NMakeBuildCommandLine>python "$(MSBuildProjectDirectory)\..\tools\build_mods.py" --configuration $(Configuration)</NMakeBuildCommandLine>
+<NMakeReBuildCommandLine>$(NMakeBuildCommandLine)</NMakeReBuildCommandLine>
+<NMakeCleanCommandLine>rem Module outputs are kept in build; no user game files are removed.</NMakeCleanCommandLine>
+<NMakeOutput>$(MSBuildProjectDirectory)\..\build\oecoop\vm\game.qvm</NMakeOutput>
+</PropertyGroup>
+<ItemGroup>
+<ProjectReference Include="q3lcc.vcxproj"><Project>{FB5C8D01-03A0-5C5B-82CE-FAC840CF71F8}</Project></ProjectReference>
+<ProjectReference Include="q3asm.vcxproj"><Project>{74FE9118-B6D0-5D53-B3F8-F1B0A29B9903}</Project></ProjectReference>
+</ItemGroup>
+<Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

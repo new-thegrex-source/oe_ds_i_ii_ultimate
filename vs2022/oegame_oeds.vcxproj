@@ -54,6 +54,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\src\cgame_common\oe_game.c"><AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <ClCompile Include="..\src\cgame_oeds\ds_ui.c"><AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="..\src\cgame_oeds\app.c"><AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="..\src\cgame_oeds\canvas.c"><AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="..\src\cgame_oeds\canvas_input.c"><AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions></ClCompile>

@@ -20,6 +20,7 @@
 #include "oe_vm.h"
 #include "game.h"
 #include "ds_local.h"
+#include "ds_ui.h"
 
 /* Canvas.state */
 #define CS_PLAYING	3
@@ -54,10 +55,6 @@ static struct {
 	int		path[4];			/* the icons put in */
 	int		blinkTime;			/* the next icon blinks every 300 ms */
 	int		castTime;			/* PHASE_CAST: when the name appeared */
-	int		buttons;			/* the pointer's buttons last tick */
-	int		pointerOn;
-	int		px, py;				/* the pointer, game screen pixels */
-	int		lastPx, lastPy;
 	int		cx, cy, r, ir;		/* the circle on the screen, the icons' radius */
 	/* the cast: weapon 0 is the spell's until the attack is over */
 	int		casting;			/* the spell + 1 */
@@ -79,17 +76,6 @@ static void iconPos(int icon, int *x, int *y)
 	/* DS 0x02068d18: up, down, left, right */
 	*x = sp.cx + (icon == 2 ? -sp.r : icon == 3 ? sp.r : 0);
 	*y = sp.cy + (icon == 0 ? -sp.r : icon == 1 ? sp.r : 0);
-}
-
-static int iconAt(int x, int y)
-{
-	int i, ix, iy;
-	for (i = 0; i < 4; i++) {
-		iconPos(i, &ix, &iy);
-		if ((x - ix) * (x - ix) + (y - iy) * (y - iy) <= sp.ir * sp.ir * 2)
-			return i;
-	}
-	return -1;
 }
 
 static void layout(Canvas *cv)
@@ -157,7 +143,6 @@ void DsSpells_toggle(Canvas *cv)
 	sp.phase = PHASE_PICK;
 	sp.hover = -1;
 	sp.step = 0;
-	sp.buttons = ~0;			/* (a click held from before is not a pick) */
 	layout(cv);
 	if (!pl->dsSpellHelp) {
 		/* the first time: how it works (DS CodeStrings 28, without the touch screen) */
@@ -306,6 +291,8 @@ static void drawCircle(Canvas *cv)
 	int i, k, now = app->tickTime;
 	int blinkOn = ((now - sp.blinkTime) / 300) % 2 == 0;
 
+	/* The native DS menu frame, then the keyboard selection path and state overlays. */
+	DsUi_drawSpellRing(cv);
 	/* the ring */
 	Gfx_setColor(app, (int)0xffd0b060u);
 	for (k = 0; k < 64; k++) {
@@ -342,8 +329,6 @@ static void drawCircle(Canvas *cv)
 /* every tick in play: the pointer, the cast's timing, the circle drawn over the view */
 void DsSpells_frame(Canvas *cv)
 {
-	int xyb[3], scale = Brew_screenScale(), buttons;
-
 	if (sp.phase == PHASE_CLOSED)
 		return;
 	if (cv->state != CS_PLAYING) {
@@ -351,29 +336,6 @@ void DsSpells_frame(Canvas *cv)
 		return;
 	}
 	layout(cv);
-	sp.pointerOn = trap_Pointer(xyb, 1);
-	buttons = sp.pointerOn ? xyb[2] : 0;
-	if (sp.pointerOn) {
-		int icon;
-		if (scale < 1)
-			scale = 1;
-		sp.px = xyb[0] / scale - cv->originX;
-		sp.py = xyb[1] / scale - cv->originY;
-		icon = iconAt(sp.px, sp.py);
-		/* (the pointer chooses only when it moves or clicks: the arrows choose too) */
-		if (icon >= 0 && (sp.px != sp.lastPx || sp.py != sp.lastPy || (buttons & 1)))
-			sp.hover = icon;
-		sp.lastPx = sp.px;
-		sp.lastPy = sp.py;
-		if ((buttons & 1) && !(sp.buttons & 1))
-			putIcon(cv, icon);
-		else if ((buttons & 2) && !(sp.buttons & 2) && sp.phase != PHASE_CAST) {
-			sp.buttons = buttons;
-			closeCircle(cv);
-			return;
-		}
-	}
-	sp.buttons = buttons;
 
 	if (sp.phase == PHASE_CAST && cv->app->tickTime - sp.castTime > 1200) {
 		/* DS 0x02069844: after the name, menu action 0x2a fires */

@@ -8,6 +8,7 @@
  */
 
 #include "ui_local.h"
+#include "ds_ui.h"
 
 #define WRAP_NO_LIMIT 9999 /* Text_wrap width meaning "only translate '|'" */
 #define MSG_SIZE      0x40
@@ -415,6 +416,7 @@ int Hud_startup(Hud *hud, int largeScreen)
 /* 0x00026bf0 */
 void Hud_shutdown(Hud *hud)
 {
+	DsUi_shutdown();
 	App_freeImage(hud->app, &hud->actions);
 	App_freeImage(hud->app, &hud->attackArrows);
 	App_freeImage(hud->app, &hud->topCenter);

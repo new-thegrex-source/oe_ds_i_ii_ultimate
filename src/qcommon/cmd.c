@@ -762,6 +762,9 @@ void	Cmd_ExecuteString( const char *text ) {
 	}
 
 	// the game module's developer commands (god, noclip, tp, ...)
+	if ( SV_GameCommand() ) {
+		return;
+	}
 	if ( OE_GameCommand() ) {
 		return;
 	}

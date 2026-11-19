@@ -16,6 +16,14 @@ version.
 // only shows the phone screen it produces.
 
 #include "client.h"
+#include <SDL.h>
+#include <SDL_loadso.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 clientStatic_t	cls;
 refexport_t		re;
@@ -104,9 +112,13 @@ static int CL_NoCinPlay( const char *arg0, int xpos, int ypos, int width, int he
 static e_status CL_NoCinRun( int handle ) { (void)handle; return FMV_EOF; }
 static void CL_NoAVIFrame( const byte *buffer, int size ) { (void)buffer; (void)size; }
 
+/* Optional out-of-process renderer module; OpenGL remains the default. */
+static void *s_rendererDll;
+typedef refexport_t *(*GetRefAPI_fn)( int, refimport_t * );
+
 void CL_InitRef( void ) {
 	refimport_t	ri;
-	refexport_t	*ret;
+	refexport_t	*ret = NULL;
 
 	Com_Printf( "----- Initializing Renderer ----\n" );
 
@@ -144,7 +156,38 @@ void CL_InitRef( void ) {
 	ri.CIN_RunCinematic = CL_NoCinRun;
 	ri.CL_WriteAVIVideoFrame = CL_NoAVIFrame;
 
-	ret = GetRefAPI( REF_API_VERSION, &ri );
+	/* A third-party renderer is opt-in. If it fails to load, keep the game usable via GL. */
+#ifdef _WIN32
+	{
+		const char *renderer = Cvar_VariableString( "r_renderer" );
+		if ( renderer[0] && Q_stricmp( renderer, "opengl" ) != 0 ) {
+			char path[MAX_OSPATH];
+			Com_sprintf( path, sizeof(path), "%sx86_64.dll", renderer );
+			void *dll = SDL_LoadObject( path );
+			if ( dll ) {
+				GetRefAPI_fn getRefAPI = (GetRefAPI_fn)SDL_LoadFunction( dll, "GetRefAPI" );
+				if ( getRefAPI ) ret = getRefAPI( REF_API_VERSION, &ri );
+				if ( ret ) {
+					s_rendererDll = dll;
+					Com_Printf( "Loaded renderer module: %s\n", path );
+				} else {
+					Com_Printf( "Renderer module failed; using built-in OpenGL.\n" );
+					SDL_UnloadObject( dll );
+				}
+			} else {
+				Com_Printf( "Could not load %s (%s); using built-in OpenGL.\n", path, SDL_GetError() );
+			}
+		}
+	}
+#endif
+	if ( !ret ) {
+		const char *selected = Cvar_VariableString( "r_renderer" );
+		if ( selected[0] && Q_stricmp( selected, "opengl" ) != 0 ) {
+			Cvar_Set( "r_oeRTXrenderer", "0" );
+			Cvar_Set( "r_renderer", "opengl" );
+		}
+		ret = GetRefAPI( REF_API_VERSION, &ri );
+	}
 
 	Com_Printf( "-------------------------------\n" );
 
@@ -167,6 +210,7 @@ void CL_ShutdownRef( void ) {
 	re.Shutdown( qtrue );
 	Com_Memset( &re, 0, sizeof( re ) );
 	CL_RefFreeHunk();
+	if ( s_rendererDll ) { SDL_UnloadObject( s_rendererDll ); s_rendererDll = NULL; }
 	cls.rendererStarted = qfalse;
 }
 
@@ -181,6 +225,9 @@ SCR_UpdateScreen whenever the game draws).
 */
 static void CL_InitRenderer( void ) {
 	re.BeginRegistration( &cls.glconfig );
+	/* A standalone renderer may own its window instead of GLimp; initialize SDL input in either case. */
+	if ( !IN_IsInitialized() )
+		IN_Init();
 	CL_HwRendererStarted();
 	SCR_Init();
 	cls.screenShader = 0;
@@ -209,6 +256,7 @@ void CL_Vid_Restart_f( void ) {
 	qboolean ui = CL_UIRunning();
 	CL_UIStop();
 	CL_HwVidRestart();
+	IN_Shutdown();
 	CL_ShutdownRef();
 	CL_InitRef();
 	CL_StartHunkUsers( qtrue );
@@ -262,8 +310,13 @@ void CL_Frame( int msec ) {
 	cls.realFrametime = msec;
 	cls.frametime = msec;
 	cls.realtime += msec;
+	CL_NetworkFrame( msec );
 
-	if ( CL_GamePresent() ) {
+	if ( Com_IsNetworkMod() ) {
+		/* A network connection can be alive without the original phone game. */
+		if ( cls.state >= CA_PRIMED )
+			CL_ModCgameFrame(CL_NetworkServerTime());
+	} else if ( CL_GamePresent() ) {
 		cls.state = CA_ACTIVE;
 	} else if ( cls.state == CA_ACTIVE ) {
 		cls.state = CA_DISCONNECTED;
@@ -290,6 +343,10 @@ INIT / SHUTDOWN
 
 void CL_MouseEvent( int dx, int dy, int time ) {
 	(void)time;
+	if ( Com_IsNetworkMod() && cls.state >= CA_PRIMED ) {
+		CL_NetworkMouseEvent(dx, dy);
+		return;
+	}
 	CL_HwFreecamMouse( dx, dy );	// the phone has no pointer: only the free camera uses the mouse
 }
 
@@ -332,6 +389,8 @@ void CL_Init( void ) {
 	Cvar_Get( "r_allowResize", "1", CVAR_ARCHIVE );
 	Cvar_Get( "r_swapInterval", "0", CVAR_ARCHIVE );	// a vsync wait must not delay the game's timer
 	Cvar_Get( "r_fullscreen", "1", CVAR_ARCHIVE | CVAR_LATCH );
+	Cvar_Get( "r_renderer", "opengl", CVAR_ARCHIVE | CVAR_LATCH );
+	Cvar_Get( "r_oeRTXrenderer", "0", CVAR_ARCHIVE );
 	{
 		// configs saved before: the 704x880 phone window was the default then
 		cvar_t *version = Cvar_Get( "cl_videoDefaults", "0", CVAR_ARCHIVE );
@@ -347,6 +406,7 @@ void CL_Init( void ) {
 
 	Cmd_AddCommand( "vid_restart", CL_Vid_Restart_f );
 	Cmd_AddCommand( "clientinfo", CL_Clientinfo_f );
+	CL_NetworkInit();
 	CL_HwInit();	// before the renderer: it sets renderer limits
 
 	CL_InitRef();
@@ -374,6 +434,8 @@ void CL_Shutdown( void ) {
 	}
 	recursive = qtrue;
 
+	CL_ModStop();
+	CL_NetworkShutdown();
 	CL_UIStop();
 	Com_WriteConfiguration();
 	CL_ShutdownRef();

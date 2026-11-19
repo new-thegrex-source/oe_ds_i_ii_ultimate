@@ -73,6 +73,19 @@ const char	*OE_ResOverride( int resId );		/* a file for a non-image resource, or
  * too small only *w / *h are set. scale: the screen's device pixels per game pixel */
 qboolean	OE_ResImage( int resId, int scale, unsigned short *out, int maxPixels, int *w, int *h );
 const char	*OE_TexelOverride( int source );	/* oeHwTexture_t.source -> an image file, or NULL */
+int OE_HdSprite(const oeHdSprite_t *cmd,unsigned short *dst);
+qboolean CL_HwGpuSprite(const oeHdSprite_t *cmd,unsigned short *dst,const byte *rgba,int width,int height);
+void CL_HwSpriteBarrier(void);
+void CL_HwRasterBarrier(const oeRaster_t *cmd,unsigned short *dst);
+void CL_HwSpriteSourceBarrier(const unsigned short *source,int pitch,int rows);
+void OE_RenderMetric(int phase,int milliseconds);
+void CL_HwDiscardSprites(void);
+void CL_HwPrepareSprites(const unsigned short *screen,int width,int height,int pitch);
+
+void CL_BrewDsMap(int resource);
+qboolean CL_BrewDsActive(void);
+void CL_BrewDsAddScene(int fade);
+qboolean CL_BrewDsStaticQuad(const oeHwQuad_t *quad,int source);
 qboolean	OE_ResWantsHd( void );				/* some picture is shown at the window's resolution */
 /* oe_export: writes export/<path> in the game's home folder, a PNG of RGBA data when w, h > 0 */
 void		OE_ExportFile( const char *path, const void *data, int len, int w, int h );
@@ -189,5 +202,7 @@ void		Key_SetBinding( int keynum, const char *binding );
 char		*Key_GetBinding( int keynum );
 char		*Key_KeynumToString( int keynum );
 void		Key_WriteGamepadBindings( fileHandle_t f );
+
+const char *OE_DsTexelOverride( int tex, int pal );
 
 #endif

@@ -18,6 +18,7 @@
  *    _VCLOCK, _PIPE, _SEED, _KEYLOG.
  */
 #include "oe_local.h"
+#include "../renderer/tr_oe_raster.h"
 #include "../client/keycodes.h"
 
 #include <stdio.h>
@@ -82,8 +83,9 @@ static const struct {
 	{ "KP_5", "5" }, { "KP_RIGHTARROW", "6" }, { "KP_HOME", "7" }, { "KP_UPARROW", "8" }, { "KP_PGUP", "9" },
 	/* default gamepad (SDL button order: A/B/X/Y/LB/RB/Back/Start/L3/R3 + axes already as arrows) */
 	{ "JOY1", "select" }, { "JOY2", "soft1" }, { "JOY3", "soft2" }, { "JOY4", "pound" },
-	{ "JOY5", "star" }, { "JOY6", "7" }, { "JOY7", "clr" }, { "JOY8", "select" },
+	{ "JOY5", "star" }, { "JOY6", "7" }, { "JOY7", "clr" }, { "JOY8", "soft1" },
 	{ "JOY9", "1" }, { "JOY10", "3" },
+	{ "JOY21", "spell" }, { "JOY23", "select" }, /* LT / RT */
 };
 
 typedef struct {
@@ -134,6 +136,7 @@ static struct {
 	int					sndRes[512], sndHandle[512], numSnd;
 } oe;
 
+static void OE_RenderStats_f(void);
 static cvar_t	*vm_oegame;
 static cvar_t	*oe_fast;
 static cvar_t	*oe_screen;
@@ -297,6 +300,47 @@ static int OE_ResSize( int resId ) {
 	return e ? Bar_UncompressedSize( &oe.bar, e ) : -1;
 }
 
+static unsigned OE_WavU16( const byte *p ) { return p[0] | (unsigned)p[1] << 8; }
+static unsigned OE_WavU32( const byte *p ) { return OE_WavU16( p ) | OE_WavU16( p + 2 ) << 16; }
+
+/* PK3 sound overrides may be ordinary PCM WAV. Convert them to the mixer's
+ * 8 kHz mono format; the original BAR CMF path remains unchanged. */
+static qboolean OE_WavDecode( const byte *b, int len, short **out, int *outSamples ) {
+	unsigned fmt = 0, channels = 0, rate = 0, bits = 0, dataSize = 0;
+	const byte *data = NULL;
+	int p = 12, frames, samples, i;
+	short *pcm;
+	if ( len < 12 || memcmp( b, "RIFF", 4 ) || memcmp( b + 8, "WAVE", 4 ) ) return qfalse;
+	while ( p <= len - 8 ) {
+		unsigned n = OE_WavU32( b + p + 4 );
+		if ( n > (unsigned)( len - p - 8 ) ) return qfalse;
+		if ( !memcmp( b + p, "fmt ", 4 ) && n >= 16 ) {
+			fmt = OE_WavU16( b + p + 8 ); channels = OE_WavU16( b + p + 10 );
+			rate = OE_WavU32( b + p + 12 ); bits = OE_WavU16( b + p + 22 );
+		} else if ( !memcmp( b + p, "data", 4 ) ) { data = b + p + 8; dataSize = n; }
+		p += 8 + n + ( n & 1 );
+	}
+	if ( fmt != 1 || ( channels != 1 && channels != 2 ) || ( bits != 8 && bits != 16 ) ||
+	     rate < 4000 || rate > 192000 || !data || !dataSize ) return qfalse;
+	frames = (int)( dataSize / ( channels * ( bits / 8 ) ) );
+	samples = (int)( (long long)frames * 8000 / rate );
+	if ( frames < 1 || samples < 1 || samples > 8000000 ) return qfalse;
+	pcm = malloc( (size_t)samples * sizeof( *pcm ) ); if ( !pcm ) return qfalse;
+	for ( i = 0; i < samples; i++ ) {
+		unsigned long long pos = (unsigned long long)i * rate * 65536 / 8000;
+		int a = (int)( pos >> 16 ), frac = (int)( pos & 65535 ), c, v0 = 0, v1 = 0;
+		if ( a >= frames ) a = frames - 1;
+		for ( c = 0; c < (int)channels; c++ ) {
+			int off0 = ( a * channels + c ) * ( bits / 8 ), off1 = ( ( a + 1 < frames ? a + 1 : a ) * channels + c ) * ( bits / 8 );
+			if ( bits == 8 ) { v0 += ((int)data[off0] - 128) << 8; v1 += ((int)data[off1] - 128) << 8; }
+			else { v0 += (int16_t)OE_WavU16( data + off0 ); v1 += (int16_t)OE_WavU16( data + off1 ); }
+		}
+		v0 /= (int)channels; v1 /= (int)channels;
+		pcm[i] = (short)( v0 + (int)(((long long)( v1 - v0 ) * frac) >> 16) );
+	}
+	*out = pcm; *outSamples = samples; return qtrue;
+}
+
 static int OE_SndLoad( int resId ) {
 	byte *cmf;
 	short *pcm;
@@ -309,7 +353,7 @@ static int OE_SndLoad( int resId ) {
 	cmf = OE_ResLoad( resId, &len );
 	if ( !cmf )
 		return 0;
-	if ( !Pmd_Decode( cmf, len, &pcm, &samples ) ) {
+	if ( !OE_WavDecode( cmf, len, &pcm, &samples ) && !Pmd_Decode( cmf, len, &pcm, &samples ) ) {
 		free( cmf );
 		return 0;
 	}
@@ -450,9 +494,19 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 		return 0;
 
 	case OE_TRAP_GAMEDATA_SIZE:
+        if (args[1] == OE_DATA_LOCALIZATION) return Cvar_VariableIntegerValue("fs_externalLocalization") ? FS_ReadFile(va("localization/%s.lang", Cvar_VariableString("cl_language")), NULL) : -1;
 		return args[1] == OE_DATA_MOD && oe.mod ? oe.modSize : -1;
 	case OE_TRAP_GAMEDATA_READ: {
 		int ofs = (int)args[2], len = (int)args[4];
+        if (args[1] == OE_DATA_LOCALIZATION) {
+            void *text = NULL;
+            int n;
+            if (!Cvar_VariableIntegerValue("fs_externalLocalization") || ofs != 0 || len <= 0 || !OE_Range(args[3], len)) return 0;
+            n = FS_ReadFile(va("localization/%s.lang", Cvar_VariableString("cl_language")), &text);
+            if (n == len && text) Com_Memcpy(VMA(3), text, len);
+            if (text) FS_FreeFile(text);
+            return n == len ? len : 0;
+        }
 		if ( args[1] != OE_DATA_MOD || !oe.mod || ofs < 0 || len <= 0 || ofs >= oe.modSize )
 			return 0;
 		if ( len > oe.modSize - ofs )
@@ -511,6 +565,7 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 		if ( w <= 0 || h <= 0 || pitch < w || w > OE_MAX_SCREEN || h > OE_MAX_SCREEN || pitch > OE_MAX_SCREEN )
 			return 0;
 		if ( OE_Range( args[1], ( ( h - 1 ) * pitch + w ) * 2 ) ) {
+			CL_HwPrepareSprites(VMA(1),w,h,pitch);
 			OE_ScreenUpdate( VMA( 1 ), w, h, pitch );
 			if ( oe.hw )
 				CL_HwScreen( VMA( 1 ), w, h, pitch );
@@ -564,6 +619,87 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 		if ( !OE_Range( args[1], sizeof( oeFreeMove_t ) ) )
 			return 0;
 		return CL_FreeMove( VMA( 1 ) );
+    case OE_TRAP_SPAN: {
+        const oeSpan_t *c;long long u,end,min,max;unsigned long long bytes;
+        if(!OE_Range(args[1],sizeof(oeSpan_t))) return 0;c=VMA(1);
+        if(c->game<1 || c->game>2 || c->mode<0 || c->mode>10 || c->count<=0 || c->count>131072 || c->pitch<=0 || c->pitch>131072) return 0;
+        bytes=((unsigned long long)(c->count-1)*c->pitch+1)*2;
+        if(bytes>0x7fffffff || !OE_Range(args[2],(int)bytes))return 0;
+        if(c->mode!=8) {
+            u=(long long)(((unsigned long long)(unsigned)c->uHi<<32)|(unsigned)c->uLo);
+            end=u+(long long)c->du*(c->count-1);min=u<end?u:end;max=u>end?u:end;
+            if(min<0 || c->texCount<=0 || c->texCount>16777216 || (max>>12)>=c->texCount ||
+               !OE_Range(args[3],c->texCount) || !OE_Range(args[4],512)) return 0;
+        }
+        CL_HwSpriteBarrier();R_OE_Span(c,VMA(2),VMA(3),VMA(4));return 0;
+    }
+    case OE_TRAP_FLAT: {
+        const oeFlat_t *c;const unsigned short *tiles[1024];int i,n;unsigned long long bytes;
+        if(!OE_Range(args[1],sizeof(oeFlat_t))) return 0;c=VMA(1);
+        if(c->pitch<=0 || c->pitch>131072 || c->width<=0 || c->width>c->pitch || c->viewW<=0 || c->viewW>131072 ||
+           c->viewH<=0 || c->viewH>131072 || c->y0 < -131072 || c->y1>131072 || c->y1<=c->y0 ||
+           c->y1-c->y0>131072 || c->x < -131072 || c->x>131072) return 0;
+        bytes=((unsigned long long)(c->y1-c->y0-1)*c->pitch+c->width)*2;
+        if(bytes>0x7fffffff || !OE_Range(args[2],(int)bytes))return 0;
+        n=c->perTile?1024:1;
+        if(!OE_Range(args[3],n*(VM_IsNative(oe.vm)?sizeof(intptr_t):4)))return 0;
+        for(i=0;i<n;i++) {
+            intptr_t address=VM_IsNative(oe.vm)?((intptr_t *)VMA(3))[i]:((unsigned *)VMA(3))[i];
+            if(!OE_Range(address,8192))return 0;
+            tiles[i]=VM_ArgPtr(address);
+        }
+        R_OE_Flat(c,VMA(2),tiles);return 0;
+    }
+    case OE_TRAP_CONVERT: {
+        const oeConvert_t *c;unsigned long long dstBytes,srcBytes;
+        if(!OE_Range(args[1],sizeof(oeConvert_t)))return 0;c=VMA(1);
+        if(c->mode<0 || c->mode>4 || c->count<=0 || c->count>16777216)return 0;
+        dstBytes=(unsigned long long)c->count*2;srcBytes=c->count;
+        if(c->mode==0) {
+            if(c->width<=0 || c->height<=0 || c->width>8192 || c->height>8192 || c->count!=(long long)c->width*c->height ||
+               c->dstPitch<c->width || c->dstPitch>131072 || (c->bpp!=4 && c->bpp!=8) || c->srcPitch<(c->width*c->bpp+7)/8 || c->srcPitch>131072)return 0;
+            dstBytes=((unsigned long long)(c->height-1)*c->dstPitch+c->width)*2;
+            srcBytes=(unsigned long long)c->height*c->srcPitch;
+        } else if(c->mode!=3) {
+            if(c->bpp!=4 && c->bpp!=8)return 0;
+            srcBytes=c->bpp==4?(c->count+1)/2:c->count;if(c->mode==4)srcBytes*=2;
+        }
+        if(dstBytes>0x7fffffff || !OE_Range(args[3],(int)dstBytes))return 0;
+        if(c->mode!=3 && (srcBytes>0x7fffffff || !OE_Range(args[2],(int)srcBytes) || !OE_Range(args[4],512)))return 0;
+        R_OE_Convert(c,VMA(2),VMA(3),VMA(4));return 0;
+    }
+    case OE_TRAP_PALETTE:
+        if((args[1]!=1 && args[1]!=2) || !OE_Range(args[2],512) || !OE_Range(args[3],512))return 0;
+        R_OE_Palette((int)args[1],VMA(2),VMA(3),(int)args[4],(int)args[5]);return 0;
+    case OE_TRAP_RASTER: {
+        const oeRaster_t *c;
+        unsigned long long n;
+        if(!OE_Range(args[1],sizeof(oeRaster_t))) return 0;
+        c=VMA(1);
+        if(c->operation<0 || c->operation>OE_RASTER_CLEAR || c->dstW<=0 || c->dstW>8192 || c->dstH<=0 || c->dstH>8192 ||
+           c->dstScale<1 || c->dstScale>16 || c->dstPitch<c->dstW*c->dstScale || c->dstPitch>131072 ||
+           c->dx < -32768 || c->dx>32768 || c->dy < -32768 || c->dy>32768 || c->w<0 || c->w>32768 || c->h<0 || c->h>32768) return 0;
+        n=((unsigned long long)c->dstPitch*(c->dstH*c->dstScale-1)+c->dstW*c->dstScale)*2;
+        if(n>0x7fffffff || !OE_Range(args[2],(int)n)) return 0;
+        if(c->operation==OE_RASTER_BITMAP || c->operation==OE_RASTER_IMAGE) {
+            if(c->srcW<=0 || c->srcW>8192 || c->srcH<=0 || c->srcH>8192 || c->srcScale<1 || c->srcScale>16 ||
+               c->srcPitch<c->srcW*c->srcScale || c->srcPitch>131072 || c->sx < -32768 || c->sx>32768 || c->sy < -32768 || c->sy>32768) return 0;
+            n=((unsigned long long)c->srcPitch*(c->srcH*c->srcScale-1)+c->srcW*c->srcScale)*2;
+            if(n>0x7fffffff || !OE_Range(args[3],(int)n)) return 0;
+        }
+        if(c->operation==OE_RASTER_IMAGE && c->game!=1 && c->game!=2)return 0;
+        if(c->operation>=OE_RASTER_LINE && (c->sx < -65536 || c->sx>65536 || c->sy < -65536 || c->sy>65536 ||
+            c->clipX < -65536 || c->clipX>65536 || c->clipY < -65536 || c->clipY>65536 || c->clipW<0 || c->clipW>65536 || c->clipH<0 || c->clipH>65536))return 0;
+        if((c->operation==OE_RASTER_FADE || c->operation==OE_RASTER_TINT) && (c->w>c->dstW || c->h>c->dstH || c->dstScale!=1))return 0;
+        if(c->operation==OE_RASTER_FADE || c->operation==OE_RASTER_TINT ||
+           (c->operation==OE_RASTER_IMAGE && ((c->game==1 && ((c->blend>=4&&c->blend<=10)||c->blend==15)) ||
+             (c->game==2 && ((c->blend>=1&&c->blend<=7)||c->blend==11)))))
+            CL_HwRasterBarrier(c,VMA(2));
+        if(c->operation==OE_RASTER_BITMAP || c->operation==OE_RASTER_IMAGE)
+            CL_HwSpriteSourceBarrier(VMA(3),c->srcPitch,c->srcH*c->srcScale);
+        R_OE_Raster(c,VMA(2),(c->operation==OE_RASTER_BITMAP || c->operation==OE_RASTER_IMAGE)?VMA(3):NULL);
+        return 0;
+    }
 	case OE_TRAP_POINTER: {
 		int *out;
 		if ( !OE_Range( args[1], 3 * sizeof( int ) ) )
@@ -573,6 +709,22 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 			oe.pointerUntil = Sys_Milliseconds() + 250;	/* (the game asks on every tick while it wants it) */
 		return CL_GamePointer( &out[0], &out[1], &out[2] );
 	}
+	case OE_TRAP_DS_UI_IMAGE: {
+		int capacity=(int)args[4];
+		if(capacity<0 || capacity>1024*1024 || !OE_Range(args[5],3*sizeof(int)) ||
+		   (args[3] && !OE_Range(args[3],capacity*2)))return 0;
+		return CL_DsUiImage((unsigned)args[1],(int)args[2],args[3]?VMA(3):NULL,capacity,VMA(5));
+	}
+	case OE_TRAP_HD_SPRITE: {
+		const oeHdSprite_t *c;
+		if(!OE_Range(args[1],sizeof(*c)))return 0;c=VMA(1);
+		if(c->width<1||c->height<1||c->width>8192||c->height>8192||c->pitch<c->width||c->pitch>8192||
+		   c->drawW<1||c->drawH<1||c->drawW>16384||c->drawH>16384||
+		   c->x < -16384||c->x>16384||c->y < -16384||c->y>16384||
+		   !OE_Range(args[2],((c->height-1)*c->pitch+c->width)*2))return 0;
+		return OE_HdSprite(c,VMA(2));
+	}
+	case OE_TRAP_HW_MAP:CL_BrewDsMap((int)args[1]);return 0;
 	case OE_TRAP_RES_IMAGE: {
 		int *info, maxPixels = (int)args[3];
 		if ( !OE_Range( args[4], 3 * sizeof( int ) ) || maxPixels < 0 || ( args[2] && !OE_Range( args[2], maxPixels * 2 ) ) )
@@ -857,8 +1009,19 @@ void OE_SetMinimized( qboolean minimized ) {
 		OE_AudioPause( minimized );
 }
 
+static void OE_GamepadMenuStart_f(void) {
+	/* Migrate the old Start=action default, while retaining custom layouts. */
+	{
+		int start=Key_StringToKeynum("JOY8");
+		const char *binding=start>=0 ? Key_GetBinding(start) : NULL;
+		if(start>=0 && (!binding || !binding[0] || !Q_stricmp(binding,"+phone_select")))
+			Key_SetBinding(start,"+phone_soft1");
+	}
+}
+
 static void OE_DefaultBinds( void ) {
 	int i;
+	OE_GamepadMenuStart_f();
 	for ( i = 0; i < (int)ARRAY_LEN( defaultBinds ); i++ ) {
 		int key = Key_StringToKeynum( (char *)defaultBinds[i].key );
 		const char *b;
@@ -941,8 +1104,29 @@ static void OE_GamepadRemap_f( void ) {
 
 static void OE_Game_f( void );
 
+/* Queued from the title menus; never unload a VM inside its syscall. */
+static void OE_Language_f(void) {
+    char language[64], previous[64];int external;
+    Q_strncpyz(language,Cmd_Argv(1),sizeof(language));
+    Q_strncpyz(previous,Cvar_VariableString("cl_language"),sizeof(previous));
+    external=Cvar_VariableIntegerValue("fs_externalLocalization");
+    if(strcmp(language,"bar") && strcmp(language,"en-US") && strcmp(language,"ru-RU")) return;
+    OE_StopGame();
+    Cvar_Set("fs_externalLocalization",strcmp(language,"bar") ? "1" : "0");
+    Cvar_Set("cl_language",language);
+    FS_CheckUsePk3();
+    if(strcmp(language,"bar") && FS_ReadFile(va("localization/%s.lang",language),NULL)<=0) {
+        Com_Printf(S_COLOR_YELLOW "Language %s is not installed; keeping %s.\n",language,previous);
+        Cvar_Set("fs_externalLocalization",external?"1":"0");Cvar_Set("cl_language",previous);FS_CheckUsePk3();
+    }
+    Com_WriteConfiguration();
+    OE_StartOrDie();
+}
+
 void OE_Init( void ) {
 	int i;
+	Cvar_SyncLanguage();
+	Cmd_AddCommand("oe_renderStats",OE_RenderStats_f);
 	vm_oegame = Cvar_Get( "vm_oegame", "0", CVAR_ARCHIVE );	// 0: the DLL if present, else the QVM; 1/2: the QVM
 	oe_fast = Cvar_Get( "oe_fast", "0", CVAR_ARCHIVE );
 	oe_screen = Cvar_Get( "oe_screen", "", CVAR_ARCHIVE | CVAR_LATCH );	// "": fit the window, "phone": the game's own, or WxH
@@ -951,16 +1135,21 @@ void OE_Init( void ) {
 	Cvar_Get( "oe_softkeyBar", "1", CVAR_ARCHIVE );	// the games' bottom soft-key bar (read when a game lays out its screen)
 	Cvar_Get( "oe_seed", "", CVAR_TEMP );
 	Cvar_Get( "oe_bindsVersion", "0", CVAR_ARCHIVE );
+    Cvar_Get("oeds_hudStyle","0",CVAR_ARCHIVE);
+    Cvar_Get("oeds_galleryUnlocked","0",CVAR_ARCHIVE);
+    Cvar_Get("oe_useDSmapsOverBREW","0",CVAR_ARCHIVE);
 	for ( i = 0; i < (int)NUM_PHONE_KEYS; i++ ) {
 		Cmd_AddCommand( va( "+phone_%s", phoneKeys[i].name ), OE_PhoneKeyDown_f );
 		Cmd_AddCommand( va( "-phone_%s", phoneKeys[i].name ), OE_PhoneKeyUp_f );
 	}
+	Cmd_AddCommand("oe_language",OE_Language_f);
 	Cmd_AddCommand( "phonekey", OE_PhoneKeyPress_f );
 	Cmd_AddCommand( "oe_export", OE_Export_f );
 	Cmd_AddCommand( "oemap", OE_Oemap_f );
 	Cmd_AddCommand( "devoemap", OE_Oemap_f );
 	Cmd_AddCommand( "defaultbinds", OE_DefaultBinds );
 	Cmd_AddCommand( "gamepad_save", OE_GamepadSave_f );
+	Cmd_AddCommand("gamepad_menu_start",OE_GamepadMenuStart_f);
 	Cmd_AddCommand( "gamepad_remap", OE_GamepadRemap_f );
 	Cmd_AddCommand( "game", OE_Game_f );
 	// 1 only when oe.exe started without fs_game: the base folder's menus (vm/ui.qvm) are up
@@ -969,6 +1158,7 @@ void OE_Init( void ) {
 }
 
 void OE_Shutdown( void ) {
+    Cmd_RemoveCommand("oe_language");
 	OE_StopGame();
 	OE_AudioShutdown();
 }
@@ -1041,6 +1231,7 @@ qboolean OE_StartGame( void ) {
 
 	if ( oe.vm )
 		return qtrue;
+	FS_CheckUsePk3();
 	Com_Memset( &oe, 0, sizeof( oe ) );
 	game = oe.game = OE_GameForDir( dir );
 	if ( !oe.game ) {
@@ -1086,7 +1277,7 @@ static qboolean OE_StartModule( void ) {
 	OE_ParseHooks();
 	OE_DefaultBinds();
 	/* custom gamepad layout (written by the remap UI) overrides defaults */
-	Cbuf_AddText( "exec gamepad_custom.cfg\n" );
+	Cbuf_AddText( "exec gamepad_custom.cfg\ngamepad_menu_start\n" );
 
 	oe.vm = VM_Create( OE_GAME_MODULE, OE_SystemCalls, (vmInterpret_t)vm_oegame->integer );
 	if ( !oe.vm ) {
@@ -1184,8 +1375,24 @@ int OE_MsToNextTick( void ) {
 	return d > 0 ? d : 0;
 }
 
+static int renderMetricCount[3],renderMetricMs[3],renderMetricStart;
+void OE_RenderMetric(int phase,int milliseconds) {
+    if(phase>=0 && phase<3){renderMetricCount[phase]++;renderMetricMs[phase]+=milliseconds;}
+}
+static void OE_RenderStats_f(void) {
+    static const char *names[3]={"game tick (including overlay)","overlay preparation","CPU HD weapon"};int i;
+    if(Cmd_Argc()>1 && !Q_stricmp(Cmd_Argv(1),"reset")){
+        memset(renderMetricCount,0,sizeof(renderMetricCount));memset(renderMetricMs,0,sizeof(renderMetricMs));renderMetricStart=Sys_Milliseconds();return;
+    }
+    if(renderMetricStart && Sys_Milliseconds()>renderMetricStart)
+        Com_Printf("Profile elapsed: %d ms, %.2f game frames/s\n",Sys_Milliseconds()-renderMetricStart,
+            renderMetricCount[1]*1000.0/(Sys_Milliseconds()-renderMetricStart));
+    for(i=0;i<3;i++)Com_Printf("%s: %d samples, %.3f ms average\n",names[i],renderMetricCount[i],
+        renderMetricCount[i]?(double)renderMetricMs[i]/renderMetricCount[i]:0.0);
+}
+
 void OE_Frame( void ) {
-	int i, quit;
+	int i, quit,profileStart;
 
 	if ( !oe.vm )
 		return;
@@ -1216,7 +1423,9 @@ void OE_Frame( void ) {
 		if ( oe.scriptCmds[i].tick == oe.tick )
 			Cbuf_AddText( va( "%s\n", oe.scriptCmds[i].cmd ) );
 	}
+	profileStart=Sys_Milliseconds();
 	quit = VM_Call( oe.vm, OE_GAME_TICK );
+	OE_RenderMetric(0,Sys_Milliseconds()-profileStart);
 	/* the tick re-armed the applet's timer at its end (ISHELL_SetTimer); the deferred screen update happened inside
 	 * that period, so presenting must not delay the next tick */
 	oe.nextTick = Sys_Milliseconds() + ( oe_fast->integer ? oe.fastTickMs : oe.tickMs );
@@ -1326,6 +1535,7 @@ qboolean OE_SwitchGame( const char *dir ) {
 	CL_UIStop();
 	OE_StopGame();
 	Cvar_Set2( "vm_use_idtech3_ui", "0", qtrue );	// a game: the menus' module is not used
+	SV_Shutdown("Starting single-player game");
 	OE_UseFolder( g->dir );
 	Cvar_Set( "ui_gameError", "" );
 	Hunk_SetMark();

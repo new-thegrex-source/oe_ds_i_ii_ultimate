@@ -482,6 +482,21 @@ void Cvar_Print( cvar_t *v ) {
 Cvar_Set2
 ============
 */
+/* Keep the language selector consistent immediately, including console and
+ * config changes. Loading the selected text still happens at game startup. */
+void Cvar_SyncLanguage(void) {
+    cvar_t *mode = Cvar_Get("fs_externalLocalization", "0", CVAR_ARCHIVE);
+    cvar_t *language = Cvar_Get("cl_language", "bar", CVAR_ARCHIVE);
+    if (!mode->integer) {
+        Cvar_Set2("cl_language", "bar", qtrue);
+        language->flags |= CVAR_ROM;
+    } else {
+        language->flags &= ~CVAR_ROM;
+        if (!strcmp(language->string, "bar"))
+            Cvar_Set2("cl_language", "en-US", qtrue);
+    }
+}
+
 cvar_t *Cvar_Set2( const char *var_name, const char *value, qboolean force ) {
 	cvar_t	*var;
 
@@ -499,6 +514,27 @@ cvar_t *Cvar_Set2( const char *var_name, const char *value, qboolean force ) {
 	}
 #endif
 
+    if (!Q_stricmp(var_name, "cl_language")) {
+        const char *p;
+        if (!Cvar_VariableIntegerValue("fs_externalLocalization")) {
+            if (value && strcmp(value, "bar"))
+                Com_Printf("cl_language is locked to bar while fs_externalLocalization is 0.\n");
+            value = "bar";
+        } else {
+            if (!value || !strcmp(value, "bar")) value = "en-US";
+            if (!value[0] || strlen(value) > 63) {
+                Com_Printf("Invalid cl_language.\n");
+                return Cvar_FindVar(var_name);
+            }
+            for (p=value; *p; p++) {
+                if (!((*p>='a' && *p<='z') || (*p>='A' && *p<='Z') ||
+                      (*p>='0' && *p<='9') || *p=='-')) {
+                    Com_Printf("cl_language must contain only letters, digits and hyphens.\n");
+                    return Cvar_FindVar(var_name);
+                }
+            }
+        }
+    }
 	var = Cvar_FindVar (var_name);
 	if (!var) {
 		if ( !value ) {
@@ -506,9 +542,13 @@ cvar_t *Cvar_Set2( const char *var_name, const char *value, qboolean force ) {
 		}
 		// create it
 		if ( !force ) {
-			return Cvar_Get( var_name, value, CVAR_USER_CREATED );
+			var = Cvar_Get( var_name, value, CVAR_USER_CREATED );
+            if (!Q_stricmp(var_name,"fs_externalLocalization")) Cvar_SyncLanguage();
+            return var;
 		} else {
-			return Cvar_Get (var_name, value, 0);
+			var = Cvar_Get (var_name, value, 0);
+            if (!Q_stricmp(var_name,"fs_externalLocalization")) Cvar_SyncLanguage();
+            return var;
 		}
 	}
 
@@ -599,6 +639,7 @@ cvar_t *Cvar_Set2( const char *var_name, const char *value, qboolean force ) {
 	var->value = atof (var->string);
 	var->integer = atoi (var->string);
 
+    if (!Q_stricmp(var_name,"fs_externalLocalization")) Cvar_SyncLanguage();
 	return var;
 }
 

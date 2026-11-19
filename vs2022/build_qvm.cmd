@@ -31,6 +31,7 @@ if /i "%MODE%"=="clean" (
 	if exist "%TMPD%" rd /s /q "%TMPD%"
 	if exist "%OUT%oe\vm\oegame.qvm" del /q "%OUT%oe\vm\oegame.qvm"
 	if exist "%OUT%oe2\vm\oegame.qvm" del /q "%OUT%oe2\vm\oegame.qvm"
+	if exist "%OUT%oeds\vm\oegame.qvm" del /q "%OUT%oeds\vm\oegame.qvm"
 	if exist "%OUT%base\vm\ui.qvm" del /q "%OUT%base\vm\ui.qvm"
 	exit /b 0
 )
@@ -48,6 +49,7 @@ if not exist "%ASM%" (
 
 call :game oe || exit /b 1
 call :game oe2 || exit /b 1
+call :game oeds || exit /b 1
 call :ui || exit /b 1
 exit /b 0
 
