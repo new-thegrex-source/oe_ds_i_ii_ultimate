@@ -44,6 +44,7 @@ int trap_FileExists(const char *name);
 int trap_FileLastError(void);
 
 void trap_ScreenUpdate(const unsigned short *rgb565, int width, int height, int pitchPixels);
+void trap_WindowSize(int *width, int *height);
 
 int trap_SndLoad(int resId);
 void trap_SndPlay(int channel, int handle, int loops);
@@ -69,6 +70,12 @@ int trap_Pointer(int *out, int want);	/* the mouse over the screen: out = x, y, 
 int trap_DsUiImage(unsigned key,int shape,unsigned short *pixels,int maxPixels,int *info);
 int trap_HdSprite(const oeHdSprite_t *cmd,unsigned short *dst);
 void trap_HwMap(int resource);
+void trap_HwGameMap(const char *name);
+int trap_DoomAssetSize(const char *name);
+int trap_DoomAssetRead(const char *name, int offset, void *buf, int size);
+int trap_DoomSoundLoad(const void *wav, int size);
+int trap_RpgLeaf(const unsigned char *leaf, int size, const oeRpgTile_t *tiles,
+                 int tileCount, oeHwQuad_t *out, int capacity);
 
 /* the port's rows in the games' Options menus (oe_options.c) */
 int Options_count(void);

@@ -63,6 +63,7 @@ void DXRT_SetEngineAPI(const dxrt_engine_api_t* api) { g_engineAPI = *api; }
 static ComPtr<IDXGIFactory4>  s_factory;
 static HWND                   s_hwnd = nullptr;
 static bool                   s_dxrtInited = false;
+static bool                   s_worldTextureAtlasInitialized = false;
 static SDL_Window*            s_sdlWindow = nullptr;
 static bool                   s_sdlVideoOwned = false;
 
@@ -696,6 +697,21 @@ static byte* DXRT_LoadImageFile(const char* name, int* outW, int* outH)
 	return NULL;
 }
 
+/* World surfaces share the DXR diffuse atlas. Registering happens during
+ * map registration, before GL_LoadMegaTexture uploads the atlas on first use. */
+void DXRT_RegisterWorldTexture(const char* logicalName, const char* imageName)
+{
+	if (!logicalName || !logicalName[0] || !imageName || !imageName[0]) return;
+	int width = 0, height = 0;
+	byte* pixels = DXRT_LoadImageFile(imageName, &width, &height);
+	if (!pixels || width <= 0 || height <= 0) {
+		if (pixels) ri.Free(pixels);
+		return;
+	}
+	GL_RegisterTexture(logicalName, width, height, pixels);
+	ri.Free(pixels);
+}
+
 static int DXRT_FindShaderImage(const char* name)
 {
 	if (!name) return -1;
@@ -982,6 +998,10 @@ refexport_t* GetRefAPI(int apiVersion, refimport_t* rimp) {
 		if (!DXRT_CreateDeviceAndSwapChain(w, h)) {
 			ri.Error(ERR_FATAL, "DXRT: D3D12/swapchain initialization failed. Check GPU/DXR support, drivers, and window.");
 		}
+		if (!s_worldTextureAtlasInitialized) {
+			GL_InitMegaTextures();
+			s_worldTextureAtlasInitialized = true;
+		}
 		/* report the real size back to the client (GL does the same) */
 		*cfg = glConfig;
 	};
@@ -1064,8 +1084,8 @@ refexport_t* GetRefAPI(int apiVersion, refimport_t* rimp) {
 	re.LoadWorld = [](const char* n) {
 		ri.Printf(PRINT_ALL, "DXRT: LoadWorld '%s'\n", n ? n : "");
 		if (n) { strncpy(map_name, n, sizeof(map_name) - 1); map_name[sizeof(map_name) - 1] = 0; }
-		extern void DXRT_LoadWorldBSP(const char* name);
-		DXRT_LoadWorldBSP(n);
+		extern void DXRT_LoadWorld(const char* name);
+		DXRT_LoadWorld(n);
 		r_invalidateDXRData = 1;
 	};
 	re.SetWorldVisData = [](const byte*) {};

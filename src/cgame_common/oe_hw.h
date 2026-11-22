@@ -42,6 +42,7 @@ int Hw_freeView(void);
 /* one frame of the 3D view */
 void Hw_beginScene(void);
 oeHwScene_t *Hw_scene(void);         /* the camera etc. to fill in */
+void Hw_addLight(int x, int y, int z, int radius, int red, int green, int blue, int power);
 void Hw_setRect(int x, int y, int w, int h); /* the view on the game screen (fills the key colour in a fast pass) */
 int Hw_fastPass(void);               /* in a scene that skips the 3D view's pixels (QVM) */
 #define HW_KEY_COLOR 0x0821          /* RGB565 the fast pass leaves in the view (almost black, rare in the art) */
@@ -51,6 +52,7 @@ oeHwQuad_t *Hw_addQuad(int tex, int blend, int alpha); /* NULL when full or tex 
  * texture s from s1 (at x1) to s2 (at x2), t from tTop to tBottom (16.16) */
 void Hw_wall(int tex, int blend, int alpha, int x1, int y1, int x2, int y2, int zBottom, int zTop,
              int s1, int s2, int tTop, int tBottom);
+int Hw_rpgLeaf(const unsigned char *leaf, int size, const oeRpgTile_t *tiles, int tileCount);
 int Hw_inScene(void);                /* between Hw_beginScene and Hw_endScene */
 void Hw_endScene(void);              /* the 3D view is complete: keeps the game's picture of it */
 void Hw_fadeScene(int level);        /* the game darkened its finished 3D view (255 = not at all) */

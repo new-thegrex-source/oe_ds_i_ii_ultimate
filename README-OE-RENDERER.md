@@ -94,6 +94,17 @@ OEDS Options has an RTX lighting toggle. On enables the DX12 RTX backend
 and sets r_oeRTXrenderer 1; Off returns to OpenGL and sets it to 0. DX12
 requires a supported DirectX 12 ray-tracing GPU and drivers.
 
+OE2 BREW also has `r_oe_remasteredlighting` (Options menu: Remastered
+lighting). It adds colored dynamic lights at the sprite emitters identified
+by the Orcs & Elves II Remastered source table; Off (`0`) leaves the original
+lighting path unchanged. This requires the hardware scene renderer
+(`oe_renderer 1`). OE1 BREW is not enabled yet: its sprite IDs and emitters
+need to be matched against that game's assets before reusing the OE2 table.
+Lighting is evaluated per vertex on the native scene polygons and smoothly
+interpolated across them. The upstream port also computes per-pixel occlusion
+and contact shading; those shadow and ambient-occlusion effects are not in
+this first integration, so it will look different from the web port.
+
 Current limitation: the copied NeoRend backend ray traces idTech3 BSP worlds,
 but native DS maps still use the existing scene-poly screen path. Thus the
 toggle selects the RTX renderer, but realistic ray-traced lighting for DS

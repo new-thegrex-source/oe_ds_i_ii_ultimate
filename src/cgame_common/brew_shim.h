@@ -16,7 +16,9 @@
 
 #include "platform.h"
 
+#ifndef __BYTEBOOL__
 typedef uint8_t boolean;
+#endif
 #ifndef TRUE
 #define TRUE 1
 #define FALSE 0

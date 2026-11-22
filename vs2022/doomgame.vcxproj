@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals"><VCProjectVersion>17.0</VCProjectVersion><ProjectGuid>{5A9CFD1D-4D82-4F91-9E43-71401CB5A4C2}</ProjectGuid><RootNamespace>doomgame</RootNamespace><WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion></PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration"><ConfigurationType>DynamicLibrary</ConfigurationType><UseDebugLibraries>true</UseDebugLibraries><PlatformToolset>v143</PlatformToolset><CharacterSet>MultiByte</CharacterSet></PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration"><ConfigurationType>DynamicLibrary</ConfigurationType><UseDebugLibraries>false</UseDebugLibraries><PlatformToolset>v143</PlatformToolset><CharacterSet>MultiByte</CharacterSet><WholeProgramOptimization>true</WholeProgramOptimization></PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets"><Import Project="oe.props" /></ImportGroup>
+  <PropertyGroup><OutDir>$(OeOutDir)doomrpg\</OutDir><TargetName>doomgamex86_64</TargetName></PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile><PreprocessorDefinitions>OE_ENGINE_PORT;%(PreprocessorDefinitions)</PreprocessorDefinitions><AdditionalIncludeDirectories>$(OeRoot)src\cgame_doomrpg;$(OeRoot)libs\SDL2\include;$(OeRoot)src\cgame_doomrpg\upstream;$(OeRoot)src\cgame_common;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
+    <Link><SubSystem>Windows</SubSystem><AdditionalLibraryDirectories>$(SDL2LibDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories><AdditionalDependencies>SDL2.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+    <PostBuildEvent><Command>xcopy /y /d "$(SDL2LibDir)SDL2.dll" "$(OutDir)"</Command><Message>Copying SDL2 runtime for Doom RPG module</Message></PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\src\cgame_common\brew_shim.c" />
+    <ClCompile Include="..\src\cgame_common\oe_export.c" />
+    <ClCompile Include="..\src\cgame_common\oe_game.c" />
+    <ClCompile Include="..\src\cgame_common\oe_hw.c" />
+    <ClCompile Include="..\src\cgame_common\oe_options.c" />
+    <ClCompile Include="..\src\cgame_common\moddata.c" />
+    <ClCompile Include="..\src\cgame_common\oe_syscalls.c" />
+    <ClCompile Include="..\src\cgame_doomrpg\upstream\*.c" Exclude="..\src\cgame_doomrpg\upstream\Main.c;..\src\cgame_doomrpg\upstream\SDL_Video.c;..\src\cgame_doomrpg\upstream\Z_Zip.c" />
+    <ClCompile Include="..\src\cgame_doomrpg\doom_assets.c" />
+    <ClCompile Include="..\src\cgame_doomrpg\doom_audio_compat.c" />
+    <ClCompile Include="..\src\cgame_doomrpg\doom_file_rw.c" />
+    <ClCompile Include="..\src\cgame_doomrpg\doom_video_compat.c" />
+    <ClCompile Include="..\src\cgame_doomrpg\doom_game.c" />
+    <ClCompile Include="..\src\cgame_doomrpg\doom_hw_render.c" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

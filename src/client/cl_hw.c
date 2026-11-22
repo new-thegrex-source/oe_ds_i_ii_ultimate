@@ -24,9 +24,11 @@ version.
 #include "client.h"
 #include "../renderer/tr_oe_raster.h"
 #include "../sdl/sdl_gamepad.h"
+#include <math.h>
 
 static cvar_t	*oe_renderer;		// 0 the game draws everything, 1 the 3D view on the GPU
 static cvar_t	*oe_hwFilter;		// 0 blocky texels (like the phone), 1 smooth
+static cvar_t	*doom_hwFilter;		// Doom RPG only: default smooth filtering for its 3D textures
 static cvar_t	*oe_playoverScale;	// Quake 3 units per game unit in oe_playover
 
 /*
@@ -91,7 +93,9 @@ static unsigned CL_HwEffect( unsigned c, int flags ) {
 
 static int CL_HwImageFlags( const oeHwTexture_t *d ) {
 	int flags = IMGFLAG_MIPMAP;
-	if ( !oe_hwFilter->integer ) {
+	int filter = !Q_stricmp( Cvar_VariableString( "fs_game" ), "doomrpg" ) ?
+		doom_hwFilter->integer : oe_hwFilter->integer;
+	if ( !filter ) {
 		flags |= IMGFLAG_NEAREST;
 	}
 	if ( d->flags & OE_HWTEX_REPEAT ) {
@@ -475,6 +479,7 @@ void CL_HwScene( const oeHwScene_t *scene, const oeHwQuad_t *quads, const short 
 	int n, y;
 
 	if ( scene->numQuads < 0 || scene->numQuads > OE_HW_MAX_QUADS ||
+		scene->numLights < 0 || scene->numLights > OE_HW_MAX_LIGHTS ||
 		scene->rect[2] <= 0 || scene->rect[3] <= 0 || scene->rect[2] > 4096 || scene->rect[3] > 4096 ) {
 		hwPending.valid = qfalse;
 		return;
@@ -548,6 +553,31 @@ static void CL_HwColor( polyVert_t *v, int fade, int alpha ) {
 	v->modulate[3] = (byte)alpha;
 }
 
+/* The Remastered source uses per-surface lighting and visibility. The OE
+ * hardware scene is submitted as textured polygons, so evaluate colored
+ * emitter falloff at each polygon vertex and let the renderer interpolate it. */
+static void CL_HwRemasteredColor( polyVert_t *v, const int *p, const oeHwScene_t *s, int fade, int alpha ) {
+	float x = p[0] / 65536.0f, y = -p[1] / 65536.0f, z = p[2] / 65536.0f;
+	float lit[3] = { 0.22f, 0.22f, 0.22f };
+	int i, c;
+	for ( i = 0; i < s->numLights && i < OE_HW_MAX_LIGHTS; i++ ) {
+		const oeHwLight_t *light = &s->lights[i];
+		float dx = x - light->x, dy = y + light->y, dz = z - light->z;
+		float distance = sqrtf( dx * dx + dy * dy + dz * dz );
+		float falloff;
+		if ( light->radius <= 0 || distance >= light->radius ) continue;
+		falloff = 1.0f - distance / light->radius;
+		falloff *= falloff * (light->power / 100.0f) * 0.9f;
+		for ( c = 0; c < 3; c++ )
+			lit[c] += falloff * (light->color[c] / 255.0f);
+	}
+	for ( c = 0; c < 3; c++ ) {
+		float value = lit[c] * fade;
+		v->modulate[c] = (byte)( value > 255.0f ? 255 : value < 0.0f ? 0 : value );
+	}
+	v->modulate[3] = (byte)alpha;
+}
+
 /* view axes for a yaw and pitch in degrees (pitch > 0 looks down, as in Quake 3) */
 static void CL_HwViewAxis( float yaw, float pitch, vec3_t axis[3] ) {
 	vec3_t angles;
@@ -576,6 +606,7 @@ static void CL_HwAddScene( vec3_t axis[3] ) {
 	const oeHwScene_t *s = &hwShown.scene;
 	polyVert_t	v[4];
 	int			i, k, fade;
+	qboolean	remasteredLighting = Cvar_VariableIntegerValue( "r_oe_remasteredlighting" ) ? qtrue : qfalse;
     qboolean converted;
     qboolean modelOverrides;
 
@@ -604,7 +635,10 @@ static void CL_HwAddScene( vec3_t axis[3] ) {
 			CL_HwPoint( q->xyz[k], v[k].xyz );
 			v[k].st[0] = q->st[k][0] / 65536.0f;
 			v[k].st[1] = q->st[k][1] / 65536.0f;
-			CL_HwColor( &v[k], q->blend == OE_HWB_MULTIPLY ? 255 : fade, alpha );
+			if ( remasteredLighting && q->blend == OE_HWB_OPAQUE )
+				CL_HwRemasteredColor( &v[k], q->xyz[k], s, fade, alpha );
+			else
+				CL_HwColor( &v[k], q->blend == OE_HWB_MULTIPLY ? 255 : fade, alpha );
 		}
 		re.AddPolyToScene( sh, 4, v, 1 );
 	}
@@ -625,7 +659,10 @@ static void CL_HwAddScene( vec3_t axis[3] ) {
 		for ( k = 0; k < 4; k++ ) {
 			p[k][2] = z;
 			CL_HwPoint( p[k], v[k].xyz );
-			CL_HwColor( &v[k], fade, 255 );
+			if ( remasteredLighting )
+				CL_HwRemasteredColor( &v[k], p[k], s, fade, 255 );
+			else
+				CL_HwColor( &v[k], fade, 255 );
 		}
 		v[0].st[0] = v[3].st[0] = 0;
 		v[1].st[0] = v[2].st[0] = 1;
@@ -633,6 +670,7 @@ static void CL_HwAddScene( vec3_t axis[3] ) {
 		v[2].st[1] = v[3].st[1] = 1;
 		re.AddPolyToScene( sh, 4, v, 1 );
 	}
+
 }
 
 /* the 3D view of the shown frame into the window rectangle of the phone screen (x, y, scale) */
@@ -713,6 +751,7 @@ static cvar_t	*oe_freecamSensitivity;	// like Quake 3's sensitivity (degrees per
 static cvar_t	*oe_use_q3bsp_on_oe;
 static cvar_t	*oe_use_q3bsp_on_oe2;
 static cvar_t	*oe_use_q3bsp_on_oeds;
+static cvar_t	*doom_use_q3bsp;
 static char		q3PendingGameMap[MAX_QPATH];
 static qboolean	q3AutoPlayover;
 
@@ -815,6 +854,7 @@ static qboolean CL_HwGameBSPEnabled( void ) {
 	if ( !Q_stricmp( game, "oe" ) ) return oe_use_q3bsp_on_oe && oe_use_q3bsp_on_oe->integer;
 	if ( !Q_stricmp( game, "oe2" ) ) return oe_use_q3bsp_on_oe2 && oe_use_q3bsp_on_oe2->integer;
 	if ( !Q_stricmp( game, "oeds" ) ) return oe_use_q3bsp_on_oeds && oe_use_q3bsp_on_oeds->integer;
+	if ( !Q_stricmp( game, "doomrpg" ) ) return doom_use_q3bsp && doom_use_q3bsp->integer;
 	return qfalse;
 }
 
@@ -1210,9 +1250,13 @@ qboolean CL_HwDraw( float x, float y, float dw, float dh ) {
 		w != hwOverlayW || h != hwOverlayH ) {
 		return qfalse;
 	}
-	if ( filterUsed != oe_hwFilter->integer ) {
-		filterUsed = oe_hwFilter->integer;
+	{
+		int filter = !Q_stricmp( Cvar_VariableString( "fs_game" ), "doomrpg" ) ?
+			doom_hwFilter->integer : oe_hwFilter->integer;
+		if ( filterUsed != filter ) {
+			filterUsed = filter;
 		textureGen++;	// upload the textures again with the other filter
+		}
 	}
 	if ( hwOverlayDirty || hwOverlayShaderGen != rendererGen || cl_screenFilter->modified ) {
 		hwOverlayShader = re.UpdateRawImage( "*oe_overlay", hwOverlay, hwOverlayTexW, hwOverlayTexH,
@@ -1243,11 +1287,14 @@ void CL_HwInit( void ) {
 	Cmd_AddCommand("oe_gpuWeaponStats",CL_HwGpuStats_f);
 	oe_gpuWeapons = Cvar_Get("oe_gpuWeapons","1",CVAR_ARCHIVE);
 	oe_renderer = Cvar_Get( "oe_renderer", "1", CVAR_ARCHIVE );	// read when a game starts
+	Cvar_Get( "r_oe_remasteredlighting", "0", CVAR_ARCHIVE );
 	oe_hwFilter = Cvar_Get( "oe_hwFilter", "0", CVAR_ARCHIVE );
+	doom_hwFilter = Cvar_Get( "doom_hwFilter", "1", CVAR_ARCHIVE );
 	oe_playoverScale = Cvar_Get( "oe_playoverScale", "1", CVAR_ARCHIVE );
 	oe_use_q3bsp_on_oe = Cvar_Get( "oe_use_q3bsp_on_oe", "0", CVAR_ARCHIVE );
 	oe_use_q3bsp_on_oe2 = Cvar_Get( "oe_use_q3bsp_on_oe2", "0", CVAR_ARCHIVE );
 	oe_use_q3bsp_on_oeds = Cvar_Get( "oe_use_q3bsp_on_oeds", "0", CVAR_ARCHIVE );
+	doom_use_q3bsp = Cvar_Get( "doom_useQ3BSP", "0", CVAR_ARCHIVE );
 	oe_freecamSpeed = Cvar_Get( "oe_freecamSpeed", "320", CVAR_ARCHIVE );
 	oe_freecamSensitivity = Cvar_Get( "oe_freecamSensitivity", "5", CVAR_ARCHIVE );	// also free movement's mouse
 	oe_moveMode = Cvar_Get( "oe_moveMode", "0", CVAR_ARCHIVE );

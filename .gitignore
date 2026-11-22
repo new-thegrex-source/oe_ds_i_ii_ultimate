@@ -1,3 +1,14 @@
 build/
 *.user
 .vs/
+**/.vs/
+vs2022/x64/
+vs2022/obj-asan/
+*.obj
+*.pdb
+*.ilk
+*.iobj
+*.ipdb
+*.tlog/
+__pycache__/
+*.py[cod]

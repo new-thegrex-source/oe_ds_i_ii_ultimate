@@ -107,6 +107,7 @@ copy /y "$(OeRoot)base\default.cfg" "$(OutDir)base\default.cfg"</Command>
     <ClCompile Include="..\src\renderer\tr_animation.c" />
     <ClCompile Include="..\src\renderer\tr_backend.c" />
     <ClCompile Include="..\src\renderer\tr_oe_raster.c" />
+    <ClCompile Include="..\src\renderer\tr_rpg_map.c" />
     <ClCompile Include="..\src\renderer\tr_oe_sprite2d.c" />
     <ClCompile Include="..\src\renderer\tr_oe_overlay.c" />
     <ClCompile Include="..\src\renderer\tr_oe_palette.c" />

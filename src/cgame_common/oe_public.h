@@ -19,8 +19,11 @@ typedef struct {
 } oeHdSprite_t;
 
 #define OE_GAME_API_VERSION	1
+#define OE_FILE_TRUNCATE 16	/* Open a writable save, truncating any prior contents. */
 
-/* Name of the module: vm/oegame.qvm or oegame<ARCH_STRING>.dll in the game folder */
+/* Default module name: vm/oegame.qvm or oegame<ARCH_STRING>.dll in the game folder.
+ * Games with their own module (for example Doom RPG's doomgame.qvm) override it
+ * in the engine's game descriptor. */
 #define OE_GAME_MODULE		"oegame"
 
 /* ---------------------------------------------------------------------------
@@ -88,7 +91,8 @@ typedef enum {
 	OE_INFO_FAST_TICK_MS,	/* period for the --fast developer option */
 	OE_INFO_SCREEN_WIDTH,	/* default phone screen size */
 	OE_INFO_SCREEN_HEIGHT,
-	OE_INFO_PAUSE_SOUND_ON_SUSPEND	/* 1 if sounds pause while the window is minimised */
+	OE_INFO_PAUSE_SOUND_ON_SUSPEND,	/* 1 if sounds pause while the window is minimised */
+	OE_INFO_RPG_COMPAT_SCREEN		/* Native RPG module presents a complete viewport image. */
 } oeGameInfo_t;
 
 /* ---------------------------------------------------------------------------
@@ -178,6 +182,8 @@ typedef enum {
 	OE_TRAP_DS_UI_IMAGE = 43, /* key, shape, RGB565 output, capacity, info[3] */
 	OE_TRAP_HD_SPRITE = 44,
 	OE_TRAP_HW_MAP = 45,
+	OE_TRAP_HW_GAME_MAP = 46, /* (const char *name) Doom RPG source-map name for doom_useQ3BSP */
+	OE_TRAP_WINDOW_SIZE = 47, /* (int *width, int *height) current client output dimensions */
 	OE_TRAP_SPAN = 91,
     OE_TRAP_FLAT = 92,
     OE_TRAP_PALETTE = 93,
@@ -187,7 +193,11 @@ typedef enum {
 	OE_TRAP_MEMCPY,				/* (void *dst, const void *src, int n) */
 	OE_TRAP_MEMMOVE,			/* (void *dst, const void *src, int n) */
 	OE_TRAP_SQRT,				/* (float) -> float as int bits */
-	OE_TRAP_SIN					/* (float) -> float as int bits */
+	OE_TRAP_SIN					/* (float) -> float as int bits */,
+	OE_TRAP_DOOM_ASSET_SIZE,	/* (const char *path) -> size of an asset in fs_game doomrpg */
+	OE_TRAP_DOOM_ASSET_READ,	/* (const char *path, int offset, void *buf, int size) -> bytes read */
+	OE_TRAP_DOOM_SOUND_LOAD,	/* (const void *wav, int size) -> engine audio handle for PCM WAV */
+	OE_TRAP_RPG_LEAF		/* Decode version 3 BSP leaf into hardware scene quads. */
 } oeGameImport_t;
 
 /* ---------------------------------------------------------------------------
@@ -254,6 +264,7 @@ typedef struct {
 
 #define OE_HW_MAX_TEXTURES	4096
 #define OE_HW_MAX_QUADS		8192
+#define OE_HW_MAX_LIGHTS	32
 
 typedef enum {
 	OE_HWB_OPAQUE,		/* clear texels are cut out */
@@ -271,6 +282,19 @@ typedef struct {
 } oeHwQuad_t;
 
 typedef struct {
+	int texture;
+	int blend;
+	int alpha;
+} oeRpgTile_t;
+
+typedef struct {
+	int		x, y, z;			/* world units; y increases south in the game */
+	int		radius;			/* light radius in world units */
+	int		color[3];		/* RGB, 0..255 */
+	int		power;			/* source strength, 0..255 */
+} oeHwLight_t;
+
+typedef struct {
 	int		viewX, viewY, viewZ;	/* the eye, world 16.16 */
 	int		angle;				/* view direction: 0 = +x, 256 = -y (north), 1024 per turn */
 	int		rect[4];			/* the 3D view on the game screen: x, y, w, h (game pixels) */
@@ -279,6 +303,8 @@ typedef struct {
 	int		floorZ, ceilZ;		/* the floor and ceiling planes, world 16.16 */
 	int		screenPitch;		/* pixels per row of the view picture given to OE_TRAP_HW_SCENE */
 	int		fade;				/* 255 = normal, less darkens the view toward black */
+	int		numLights;			/* colored light emitters in this view */
+	oeHwLight_t lights[OE_HW_MAX_LIGHTS];
 } oeHwScene_t;
 
 /* flatTiles: 32 x 32 floor texture ids, then 32 x 32 ceiling texture ids (0 = none),

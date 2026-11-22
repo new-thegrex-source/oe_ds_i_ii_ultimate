@@ -133,6 +133,22 @@ void Hw_setRect(int x, int y, int w, int h)
 oeHwScene_t *Hw_scene(void) { return &scene; }
 short *Hw_flatTiles(void) { return flatTiles; }
 
+void Hw_addLight(int x, int y, int z, int radius, int red, int green, int blue, int power)
+{
+	oeHwLight_t *light;
+	if (!inScene || radius <= 0 || power <= 0 || scene.numLights >= OE_HW_MAX_LIGHTS)
+		return;
+	light = &scene.lights[scene.numLights++];
+	light->x = x;
+	light->y = y;
+	light->z = z;
+	light->radius = radius;
+	light->color[0] = red < 0 ? 0 : red > 255 ? 255 : red;
+	light->color[1] = green < 0 ? 0 : green > 255 ? 255 : green;
+	light->color[2] = blue < 0 ? 0 : blue > 255 ? 255 : blue;
+	light->power = power > 255 ? 255 : power;
+}
+
 oeHwQuad_t *Hw_addQuad(int tex, int blend, int alpha)
 {
 	oeHwQuad_t *q;
@@ -159,6 +175,18 @@ void Hw_wall(int tex, int blend, int alpha, int x1, int y1, int x2, int y2, int 
 	q->st[1][0] = s2; q->st[1][1] = tTop;
 	q->st[2][0] = s2; q->st[2][1] = tBottom;
 	q->st[3][0] = s1; q->st[3][1] = tBottom;
+}
+
+int Hw_rpgLeaf(const unsigned char *leaf, int size, const oeRpgTile_t *tiles, int tileCount)
+{
+	int count;
+	if (!inScene)
+		return -1;
+	count = trap_RpgLeaf(leaf, size, tiles, tileCount, quads + scene.numQuads,
+	                     OE_HW_MAX_QUADS - scene.numQuads);
+	if (count >= 0)
+		scene.numQuads += count;
+	return count;
 }
 
 /* the game's own picture of the 3D view, to tell the engine where 2D was drawn over it */

@@ -35,6 +35,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "mods", "mods.vcxproj", "{58
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "renderer_dx12_rtx", "renderer_dx12_rtx.vcxproj", "{C07107FD-9F10-4862-97FC-57962AEAEDCF}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "doomgame", "doomgame.vcxproj", "{5A9CFD1D-4D82-4F91-9E43-71401CB5A4C2}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -97,6 +99,10 @@ Global
 		{C07107FD-9F10-4862-97FC-57962AEAEDCF}.Debug|x64.Build.0 = Debug|x64
 		{C07107FD-9F10-4862-97FC-57962AEAEDCF}.Release|x64.ActiveCfg = Release|x64
 		{C07107FD-9F10-4862-97FC-57962AEAEDCF}.Release|x64.Build.0 = Release|x64
+		{5A9CFD1D-4D82-4F91-9E43-71401CB5A4C2}.Debug|x64.ActiveCfg = Debug|x64
+		{5A9CFD1D-4D82-4F91-9E43-71401CB5A4C2}.Debug|x64.Build.0 = Debug|x64
+		{5A9CFD1D-4D82-4F91-9E43-71401CB5A4C2}.Release|x64.ActiveCfg = Release|x64
+		{5A9CFD1D-4D82-4F91-9E43-71401CB5A4C2}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -112,6 +118,7 @@ Global
 		{2F60314C-57FC-5F44-B4A1-C6D1ED488E52} = {A84F7AE1-27F6-578A-A357-620AF8DFFF3A}
 		{011C5029-4ACB-5C29-872B-10B8FC480FBD} = {A84F7AE1-27F6-578A-A357-620AF8DFFF3A}
 		{FB5C8D01-03A0-5C5B-82CE-FAC840CF71F8} = {A84F7AE1-27F6-578A-A357-620AF8DFFF3A}
+		{5A9CFD1D-4D82-4F91-9E43-71401CB5A4C2} = {05282ED4-C063-530C-9544-D0DEB777C2D7}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {6C7C6046-98CC-5E6B-A0BB-422C33EF093D}

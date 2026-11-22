@@ -59,6 +59,11 @@ void trap_ScreenUpdate(const unsigned short *rgb565, int width, int height, int 
 	oe_syscall(OE_TRAP_SCREEN_UPDATE, rgb565, width, height, pitchPixels);
 }
 
+void trap_WindowSize(int *width, int *height)
+{
+	oe_syscall(OE_TRAP_WINDOW_SIZE, width, height);
+}
+
 int trap_SndLoad(int resId) { return (int)oe_syscall(OE_TRAP_SND_LOAD, resId); }
 void trap_SndPlay(int channel, int handle, int loops) { oe_syscall(OE_TRAP_SND_PLAY, channel, handle, loops); }
 void trap_SndStop(int channel) { oe_syscall(OE_TRAP_SND_STOP, channel); }
@@ -111,6 +116,15 @@ void trap_DsSprites(const oeDsSprite_t *sprites, int count)
 }
 int trap_HdSprite(const oeHdSprite_t *cmd,unsigned short *dst){return (int)oe_syscall(OE_TRAP_HD_SPRITE,cmd,dst);}
 void trap_HwMap(int resource){oe_syscall(OE_TRAP_HW_MAP,resource);}
+void trap_HwGameMap(const char *name){oe_syscall(OE_TRAP_HW_GAME_MAP,name);}
+int trap_DoomAssetSize(const char *name) { return (int)oe_syscall(OE_TRAP_DOOM_ASSET_SIZE, name); }
+int trap_DoomAssetRead(const char *name, int offset, void *buf, int size) { return (int)oe_syscall(OE_TRAP_DOOM_ASSET_READ, name, offset, buf, size); }
+int trap_DoomSoundLoad(const void *wav, int size) { return (int)oe_syscall(OE_TRAP_DOOM_SOUND_LOAD, wav, size); }
+int trap_RpgLeaf(const unsigned char *leaf, int size, const oeRpgTile_t *tiles,
+                 int tileCount, oeHwQuad_t *out, int capacity)
+{
+	return (int)oe_syscall(OE_TRAP_RPG_LEAF, leaf, size, tiles, tileCount, out, capacity);
+}
 int trap_DsUiImage(unsigned key,int shape,unsigned short *pixels,int maxPixels,int *info) {
     return (int)oe_syscall(OE_TRAP_DS_UI_IMAGE,key,shape,pixels,maxPixels,info);
 }

@@ -524,7 +524,7 @@ int Sys_ChooseGame( const char **titles, int count )
 	box.flags = SDL_MESSAGEBOX_INFORMATION;
 	box.title = "Orcs & Elves";
 	box.message = "Which game do you want to play?\n\n"
-		"(Next time you can start it directly with +set fs_game oe, oe2 or oeds.)";
+		"(Next time you can start it directly with +set fs_game oe, oe2, oeds or doomrpg.)";
 	box.numbuttons = count + 1;
 	box.buttons = buttons;
 	if( SDL_ShowMessageBox( &box, &hit ) < 0 )

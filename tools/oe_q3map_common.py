@@ -36,7 +36,7 @@ def tri(material, a, b, c):
     return (material, a, b, c)
 
 
-def write_bsp(path: Path, triangles, material_names, spawn, title, extra_entities=None):
+def write_bsp(path: Path, triangles, material_names, spawn, title, extra_entities=None, spawn_angle=0):
     """Write a minimal, renderer-loadable Q3 IBSP v46 with one leaf and surfaces."""
     bymat = defaultdict(list)
     for t in triangles:
@@ -113,7 +113,7 @@ def write_bsp(path: Path, triangles, material_names, spawn, title, extra_entitie
     leafs = p("ii6i4i", 0, 0, *mins, *maxs, 0, len(chunks), 0, brush_count)
     models = p("6f4i", *[float(x) for x in mins], *[float(x) for x in maxs], 0, len(chunks), 0, brush_count)
     entity = ("{\n\"classname\" \"worldspawn\"\n\"message\" \"" + title.replace('"','') +
-              "\"\n}\n{\n\"classname\" \"info_player_start\"\n\"origin\" \"%g %g %g\"\n\"angle\" \"0\"\n}\n" % tuple(spawn))
+              "\"\n}\n{\n\"classname\" \"info_player_start\"\n\"origin\" \"%g %g %g\"\n\"angle\" \"%g\"\n}\n" % (*tuple(spawn), float(spawn_angle)))
     entity += "{\n\"classname\" \"info_player_deathmatch\"\n\"origin\" \"%g %g %g\"\n\"angle\" \"0\"\n}\n" % tuple(spawn)
     for classname, origin, angle in extra_entities or []:
         entity += ("{\n\"classname\" \"%s\"\n\"origin\" \"%g %g %g\"\n"

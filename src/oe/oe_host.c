@@ -18,7 +18,13 @@
  *    _VCLOCK, _PIPE, _SEED, _KEYLOG.
  */
 #include "oe_local.h"
+
+/* Implemented by the hardware renderer bridge; also used for game-specific
+ * converted maps (Doom RPG). */
+extern void CL_HwSelectGameBSP( const char *name );
 #include "../renderer/tr_oe_raster.h"
+#include "../renderer/tr_rpg_map.h"
+#include "../qcommon/unzip.h"
 #include "../client/keycodes.h"
 
 #include <stdio.h>
@@ -40,13 +46,17 @@
 
 #define AVK_FIRST			0xE020
 #define AVK_LAST			0xE04F
+#define OE_AVK_SELECT		0xE035
 
 #define OE_MAX_SCREEN		8192	/* device pixels per side of the game's screen image */
 
 const oeGameDesc_t oe_games[] = {
-	{ "oe", "Orcs & Elves", "orcsandelves.bar", 2099797, 0x063544a5u, "orcsandelves.mod", 198280, 0xac062b45u, "OE" },
-	{ "oe2", "Orcs & Elves II", "orcsandelves2.bar", 2130702, 0xad370c54u, "orcsandelves2.mod", 292116, 0x1631c7f1u, "OE2" },
-	{ "oeds", "Orcs & Elves DS", "orcsandelves.bar", 2099797, 0x063544a5u, "orcsandelves.mod", 198280, 0xac062b45u, "OEDS", "rom.nds" },
+	{ "oe", "Orcs & Elves", "orcsandelves.bar", 2099797, 0x063544a5u, "orcsandelves.mod", 198280, 0xac062b45u, "OE", NULL, "oegame", NULL, qfalse },
+	{ "oe2", "Orcs & Elves II", "orcsandelves2.bar", 2130702, 0xad370c54u, "orcsandelves2.mod", 292116, 0x1631c7f1u, "OE2", NULL, "oegame", NULL, qfalse },
+	{ "oeds", "Orcs & Elves DS", "orcsandelves.bar", 2099797, 0x063544a5u, "orcsandelves.mod", 198280, 0xac062b45u, "OEDS", "rom.nds", "oegame", NULL, qfalse },
+	{ "doomrpg", "Doom RPG", NULL, 0, 0, NULL, 0, 0, "DOOMRPG", NULL, "doomgame", "DoomRPG.pk3", qfalse },
+	{ "d2rpg", "Doom II RPG", NULL, 0, 0, NULL, 0, 0, "D2RPG", NULL, "d2game", NULL, qfalse, "Payload/Doom2rpg.app/Packages/" },
+	{ "wolf", "Wolfenstein RPG", NULL, 0, 0, NULL, 0, 0, "WOLF", NULL, "wolfgame", NULL, qfalse, "Payload/Wolf...RPG.app/Packages/" },
 };
 const int oe_numGames = sizeof( oe_games ) / sizeof( oe_games[0] );
 
@@ -103,6 +113,7 @@ static struct {
 	bar_t				bar;
 	byte				*mod;
 	int					modSize;
+	unzFile				ipa;
 
 	int					tickMs, fastTickMs;
 	int					nextTick;
@@ -464,6 +475,139 @@ static int OE_TimeOfDayMs( void ) {
 	return ( lt->tm_hour * 3600 + lt->tm_min * 60 + lt->tm_sec ) * 1000 + (int)( (unsigned)OE_Clock() % 1000u );
 }
 
+static qboolean OE_RpgAssetPathValid( intptr_t address, const char *path ) {
+	int i;
+	if ( !path || !VM_ValidRange( address, 1 ) || path[0] == '/' || !path[0] )
+		return qfalse;
+	for ( i = 0; i <= 128; i++ ) {
+		char c;
+		if ( !VM_ValidRange( address, i + 1 ) )
+			return qfalse;
+		c = path[i];
+		if ( !c )
+			return strstr( path, ".." ) ? qfalse : qtrue;
+		if ( !( ( c >= 'a' && c <= 'z' ) || ( c >= 'A' && c <= 'Z' ) ||
+			( c >= '0' && c <= '9' ) || c == '_' || c == '-' || c == '.' || c == '/' || c == ' ' ) )
+			return qfalse;
+	}
+	return qfalse;
+}
+
+#define OE_MAX_RPG_ASSET (64 * 1024 * 1024)
+
+static int OE_IpaLocate( unzFile archive, const oeGameDesc_t *game, const char *path ) {
+	char entry[256];
+	unz_file_info info;
+
+	Com_sprintf( entry, sizeof( entry ), "%s%s", game->ipaPackages, path );
+	if ( unzLocateFile( archive, entry, 2 ) != UNZ_OK ||
+		unzGetCurrentFileInfo( archive, &info, NULL, 0, NULL, 0, NULL, 0 ) != UNZ_OK ||
+		info.uncompressed_size > OE_MAX_RPG_ASSET || (info.flag & 1) )
+		return -1;
+	return (int)info.uncompressed_size;
+}
+
+static unzFile OE_FindIpa( const oeGameDesc_t *game, qboolean announce ) {
+	static const char *roots[] = { "fs_homepath", "fs_basepath" };
+	int i;
+
+	for ( i = 0; i < ARRAY_LEN( roots ); i++ ) {
+		const char *root = Cvar_VariableString( roots[i] );
+		char **files;
+		int count, j;
+		unzFile selected = NULL;
+		const char *selectedName = NULL;
+
+		if ( !root[0] )
+			continue;
+		files = Sys_ListFiles( FS_BuildOSPath( root, game->dir, "" ), ".ipa", NULL, &count, qfalse );
+		for ( j = 0; j < count; j++ ) {
+			unzFile archive;
+			if ( selectedName && Q_stricmp( files[j], selectedName ) >= 0 )
+				continue;
+			archive = unzOpen( FS_BuildOSPath( root, game->dir, files[j] ) );
+			if ( !archive )
+				continue;
+			if ( OE_IpaLocate( archive, game, "newMappings.bin" ) <= 0 ||
+				OE_IpaLocate( archive, game, "entities.bin" ) <= 0 ) {
+				unzClose( archive );
+				continue;
+			}
+			if ( selected )
+				unzClose( selected );
+			selected = archive;
+			selectedName = files[j];
+		}
+		if ( selected && announce )
+			Com_Printf( "%s: using %s\n", game->title, FS_BuildOSPath( root, game->dir, selectedName ) );
+		if ( files )
+			Sys_FreeFileList( files );
+		if ( selected )
+			return selected;
+	}
+	return NULL;
+}
+
+static int OE_IpaRead( unzFile archive, const oeGameDesc_t *game, const char *path,
+	int offset, void *out, int capacity ) {
+	byte discard[4096];
+	int length = OE_IpaLocate( archive, game, path );
+	int wanted, read = 0;
+
+	if ( offset >= length || capacity <= 0 || unzOpenCurrentFile( archive ) != UNZ_OK )
+		return 0;
+	wanted = capacity < length - offset ? capacity : length - offset;
+	while ( offset > 0 ) {
+		int chunk = offset < (int)sizeof( discard ) ? offset : (int)sizeof( discard );
+		int n = unzReadCurrentFile( archive, discard, chunk );
+		if ( n <= 0 )
+			break;
+		offset -= n;
+	}
+	while ( offset == 0 && read < wanted ) {
+		int n = unzReadCurrentFile( archive, (byte *)out + read, wanted - read );
+		if ( n <= 0 )
+			break;
+		read += n;
+	}
+	return unzCloseCurrentFile( archive ) == UNZ_OK && read == wanted ? read : 0;
+}
+
+static void OE_RpgMapInfo_f( void ) {
+	const oeGameDesc_t *game = OE_GameForDir( Cmd_Argv( 1 ) );
+	const char *number = Cmd_Argv( 2 );
+	char *end;
+	long index = strtol( number, &end, 10 );
+	unzFile archive;
+	rpgMapInfo_t info;
+	char name[32];
+	int size;
+	byte *data;
+
+	if ( Cmd_Argc() != 3 || !game || !game->ipaPackages || end == number ||
+		*end || index < 0 || index > 9999 ) {
+		Com_Printf( "Usage: rpg_mapinfo <wolf|d2rpg> <map index, starting at 0>\n" );
+		return;
+	}
+	archive = OE_FindIpa( game, qtrue );
+	if ( !archive ) {
+		Com_Printf( "%s: no matching IPA found.\n", game->title );
+		return;
+	}
+	Com_sprintf( name, sizeof( name ), "model_%04d.bin", (int)index );
+	size = OE_IpaLocate( archive, game, name );
+	data = size > 0 ? malloc( size ) : NULL;
+	if ( data && OE_IpaRead( archive, game, name, 0, data, size ) == size &&
+		R_RpgMapInfo( data, size, &info ) ) {
+		Com_Printf( "%s: %s, %d BSP nodes, %d leaves, %d polygons, up to %d vertices per polygon.\n",
+			game->title, name, info.nodes, info.leaves, info.polygons, info.largestPolygon );
+	} else {
+		Com_Printf( "%s: %s is missing or has an invalid version 3 geometry section.\n", game->title, name );
+	}
+	free( data );
+	unzClose( archive );
+}
+
 static intptr_t OE_SystemCalls( intptr_t *args ) {
 	switch ( args[0] ) {
 	case OE_TRAP_PRINT:
@@ -517,6 +661,43 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 		return len;
 	}
 
+	case OE_TRAP_DOOM_ASSET_SIZE: {
+		const char *path = (const char *)VMA( 1 );
+		if ( !OE_RpgAssetPathValid( args[1], path ) )
+			return -1;
+		if ( oe.ipa )
+			return OE_IpaLocate( oe.ipa, oe.game, path );
+		if ( Q_stricmp( Cvar_VariableString( "fs_game" ), "doomrpg" ) )
+			return -1;
+		return FS_ReadFile( path, NULL );
+	}
+	case OE_TRAP_DOOM_ASSET_READ: {
+		void *buf = NULL;
+		const char *path = (const char *)VMA( 1 );
+		int len, offset = (int)args[2], cap = (int)args[4];
+		if ( !OE_RpgAssetPathValid( args[1], path ) ||
+			offset < 0 || cap < 0 || cap > OE_MAX_RPG_ASSET || !OE_Range( args[3], cap ) )
+			return 0;
+		if ( oe.ipa )
+			return OE_IpaRead( oe.ipa, oe.game, path, offset, VMA( 3 ), cap );
+		if ( Q_stricmp( Cvar_VariableString( "fs_game" ), "doomrpg" ) )
+			return 0;
+		len = FS_ReadFile( path, &buf );
+		if ( len < 0 || !buf || offset >= len ) { if ( buf ) FS_FreeFile( buf ); return 0; }
+		if ( len - offset > cap ) len = cap; else len -= offset;
+		Com_Memcpy( VMA( 3 ), (byte *)buf + offset, len );
+		FS_FreeFile( buf );
+		return len;
+	}
+	case OE_TRAP_DOOM_SOUND_LOAD: {
+		short *pcm = NULL;
+		int samples = 0, size = (int)args[2], handle;
+		if ( Q_stricmp( Cvar_VariableString( "fs_game" ), "doomrpg" ) || size < 12 || size > 16 * 1024 * 1024 ||
+			!OE_Range( args[1], size ) || !OE_WavDecode( VMA( 1 ), size, &pcm, &samples ) )
+			return 0;
+		handle = OE_AudioLoad( pcm, samples );
+		return handle;
+	}
 	case OE_TRAP_RES_SIZE:
 		return OE_ResSize( (int)args[1] );
 	case OE_TRAP_RES_READ: {
@@ -573,6 +754,26 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 		return 0;
 	}
 
+	case OE_TRAP_WINDOW_SIZE: {
+		int w, h;
+		if ( !OE_Range( args[1], sizeof( int ) ) || !OE_Range( args[2], sizeof( int ) ) )
+			return 0;
+		CL_WindowSize( &w, &h );
+		*(int *)VMA( 1 ) = w;
+		*(int *)VMA( 2 ) = h;
+		return 0;
+	}
+
+	case OE_TRAP_RPG_LEAF: {
+		int size = (int)args[2], tiles = (int)args[4], capacity = (int)args[6];
+		if ( !oe.hw || !oe.ipa || size <= 0 || size > 65535 || tiles <= 0 || tiles > 512 ||
+			capacity < 0 || capacity > OE_HW_MAX_QUADS )
+			return -1;
+		if ( !OE_Range( args[1], size ) || !OE_Range( args[3], tiles * sizeof( oeRpgTile_t ) ) ||
+			!OE_Range( args[5], capacity * sizeof( oeHwQuad_t ) ) )
+			return -1;
+		return R_RpgLeafQuads( VMA( 1 ), size, VMA( 3 ), tiles, VMA( 5 ), capacity );
+	}
 	case OE_TRAP_HW_TEXTURE: {
 		const oeHwTexture_t *d;
 		int n;
@@ -597,7 +798,7 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 		if ( !oe.hw || !OE_Range( args[1], sizeof( oeHwScene_t ) ) )
 			return 0;
 		s = VMA( 1 );
-		if ( s->numQuads < 0 || s->numQuads > OE_HW_MAX_QUADS || s->rect[0] < 0 || s->rect[1] < 0 ||
+		if ( s->numQuads < 0 || s->numQuads > OE_HW_MAX_QUADS || s->numLights < 0 || s->numLights > OE_HW_MAX_LIGHTS || s->rect[0] < 0 || s->rect[1] < 0 ||
 			s->rect[2] <= 0 || s->rect[3] <= 0 || s->rect[2] > s->screenPitch || s->screenPitch > OE_MAX_SCREEN ||
 			s->rect[3] > OE_MAX_SCREEN ) {
 			if ( Cvar_VariableIntegerValue( "oe_dsTrace" ) )
@@ -725,6 +926,15 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 		return OE_HdSprite(c,VMA(2));
 	}
 	case OE_TRAP_HW_MAP:CL_BrewDsMap((int)args[1]);return 0;
+	case OE_TRAP_HW_GAME_MAP: {
+		const char *name = (const char *)args[1];
+		const char *p;
+		if (!oe.game || Q_stricmp(oe.game->dir, "doomrpg") || !name || !name[0] || strlen(name) >= 16) return 0;
+		for (p = name; *p; p++) if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+			(*p >= '0' && *p <= '9') || *p == '_' || *p == '-')) return 0;
+		CL_HwSelectGameBSP(name);
+		return 0;
+	}
 	case OE_TRAP_RES_IMAGE: {
 		int *info, maxPixels = (int)args[3];
 		if ( !OE_Range( args[4], 3 * sizeof( int ) ) || maxPixels < 0 || ( args[2] && !OE_Range( args[2], maxPixels * 2 ) ) )
@@ -1132,6 +1342,7 @@ void OE_Init( void ) {
 	oe_screen = Cvar_Get( "oe_screen", "", CVAR_ARCHIVE | CVAR_LATCH );	// "": fit the window, "phone": the game's own, or WxH
 	oe_hd = Cvar_Get( "oe_hd", "1", CVAR_ARCHIVE | CVAR_LATCH );	// draw at the window's resolution (DLL module only)
 	oe_hudScale = Cvar_Get( "oe_hudScale", "0", CVAR_ARCHIVE );	// window pixels per game pixel, 0: about the phone's height (read at start)
+	Cvar_Get( "d2wolf_useTinyGL", "1", CVAR_ARCHIVE );	// 1: original view; 0: renderer path for the RPG games
 	Cvar_Get( "oe_softkeyBar", "1", CVAR_ARCHIVE );	// the games' bottom soft-key bar (read when a game lays out its screen)
 	Cvar_Get( "oe_seed", "", CVAR_TEMP );
 	Cvar_Get( "oe_bindsVersion", "0", CVAR_ARCHIVE );
@@ -1146,6 +1357,7 @@ void OE_Init( void ) {
 	Cmd_AddCommand( "phonekey", OE_PhoneKeyPress_f );
 	Cmd_AddCommand( "oe_export", OE_Export_f );
 	Cmd_AddCommand( "oemap", OE_Oemap_f );
+	Cmd_AddCommand( "rpg_mapinfo", OE_RpgMapInfo_f );
 	Cmd_AddCommand( "devoemap", OE_Oemap_f );
 	Cmd_AddCommand( "defaultbinds", OE_DefaultBinds );
 	Cmd_AddCommand( "gamepad_save", OE_GamepadSave_f );
@@ -1235,11 +1447,26 @@ qboolean OE_StartGame( void ) {
 	Com_Memset( &oe, 0, sizeof( oe ) );
 	game = oe.game = OE_GameForDir( dir );
 	if ( !oe.game ) {
-		Com_Printf( S_COLOR_RED "fs_game is \"%s\": set it to oe (Orcs & Elves), oe2 (Orcs & Elves II) or oeds (Orcs & Elves DS).\n", dir );
+		Com_Printf( S_COLOR_RED "fs_game is \"%s\": choose an installed game folder: oe, oe2, oeds, doomrpg, d2rpg or wolf.\n", dir );
 		return qfalse;
 	}
 	if ( game->dsRom && CL_DsFile( "shaders.bin", NULL, 0 ) < 0 ) {
 		return qfalse;	/* (no cartridge: CL_DsFile said why) */
+	}
+	if ( game->assetPack ) {
+		int packSize = FS_ReadFile( game->assetPack, NULL );
+		if ( packSize <= 0 ) {
+			Com_Printf( S_COLOR_RED "%s: required data archive %s was not found in fs_game %s.\n",
+				game->title, game->assetPack, game->dir );
+			return qfalse;
+		}
+	}
+	if ( game->ipaPackages ) {
+		oe.ipa = OE_FindIpa( game, qtrue );
+		if ( !oe.ipa ) {
+			Com_Printf( S_COLOR_RED "%s: no matching .ipa in %s.\n", game->title, game->dir );
+			return qfalse;
+		}
 	}
 	/* (Orcs & Elves DS: +set oe_dsViewer 1 explores the cartridge's maps instead of the game) */
 	if ( !( game->dsRom && Cvar_VariableIntegerValue( "oe_dsViewer" ) ) && OE_StartModule() )
@@ -1258,8 +1485,9 @@ qboolean OE_StartGame( void ) {
 /* the module of the current game (oe.game), with the user's .bar and .mod */
 static qboolean OE_StartModule( void ) {
 	int w, h, r, scale;
+	qboolean compatScreen;
 
-	{
+	if ( oe.game->barName && oe.game->modName ) {
 		int size;
 		byte *bar = OE_LoadUserFile( oe.game->barName, oe.game->barSize, oe.game->barCrc, &size );
 		if ( !bar || !Bar_Open( &oe.bar, bar, size ) ) {
@@ -1279,9 +1507,11 @@ static qboolean OE_StartModule( void ) {
 	/* custom gamepad layout (written by the remap UI) overrides defaults */
 	Cbuf_AddText( "exec gamepad_custom.cfg\ngamepad_menu_start\n" );
 
-	oe.vm = VM_Create( OE_GAME_MODULE, OE_SystemCalls, (vmInterpret_t)vm_oegame->integer );
+	oe.vm = VM_Create( oe.game->moduleName ? oe.game->moduleName : OE_GAME_MODULE,
+		OE_SystemCalls, oe.game->forceQvm ? VMI_BYTECODE : (vmInterpret_t)vm_oegame->integer );
 	if ( !oe.vm ) {
-		Com_Printf( S_COLOR_RED "Cannot load the game module (vm/%s.qvm in %s).\n", OE_GAME_MODULE, oe.game->dir );
+		Com_Printf( S_COLOR_RED "Cannot load the game module (vm/%s.qvm in %s).\n",
+			oe.game->moduleName ? oe.game->moduleName : OE_GAME_MODULE, oe.game->dir );
 		OE_StopGame();
 		return qfalse;
 	}
@@ -1295,10 +1525,23 @@ static qboolean OE_StartModule( void ) {
 	OE_ResInit( &oe.bar, !VM_IsNative( oe.vm ) );	/* a mod's overrides (oe_res.c) */
 	w = VM_Call( oe.vm, OE_GAME_INFO, OE_INFO_SCREEN_WIDTH );
 	h = VM_Call( oe.vm, OE_GAME_INFO, OE_INFO_SCREEN_HEIGHT );
-	scale = OE_ScreenLayout( &w, &h );
+	compatScreen = oe.game->ipaPackages && VM_Call( oe.vm, OE_GAME_INFO, OE_INFO_RPG_COMPAT_SCREEN ) == 1;
+	/* Doom II RPG and Wolf RPG select the viewport route explicitly. Keep the
+	 * legacy phone-sized TinyGL frame when requested; otherwise the native
+	 * renderer receives the 3D scene captured from the upstream map traversal. */
+	if ( oe.game->ipaPackages &&
+		( !Q_stricmp( oe.game->dir, "d2rpg" ) || !Q_stricmp( oe.game->dir, "wolf" ) ) ) {
+		compatScreen = Cvar_VariableIntegerValue( "d2wolf_useTinyGL" ) ? qtrue : qfalse;
+	}
+	scale = compatScreen ? 1 : OE_ScreenLayout( &w, &h );
+	/* Doom RPG uses the same logical screen layout as Orcs & Elves. The
+	 * oe_hudScale cvar therefore controls its HUD size too; the renderer
+	 * scales this 2D overlay to the client window while drawing 3D at full size. */
 	/* hardware rendering: the GPU draws the 3D view at the window's resolution, the
 	 * game's own drawing (its 2D) stays at the game's (QVM or DLL alike) */
-	oe.hw = CL_HwAvailable();
+	/* Doom RPG submits its viewport to src/renderer. Its 2D compatibility layer
+	 * is composed separately; the CPU raycaster is bypassed while HW is active. */
+	oe.hw = !compatScreen && CL_HwAvailable() && ( !oe.game->assetPack || !Q_stricmp( oe.game->dir, "doomrpg" ) );
 	CL_HwReset();
 	if ( oe.hw && !OE_ResWantsHd() )
 		scale = 1;	/* (with a mod's HD pictures the screen stays at the window's size; the
@@ -1330,6 +1573,10 @@ static void OE_FreeGame( qboolean callShutdown ) {
 			VM_Call( oe.vm, OE_GAME_SHUTDOWN );
 		VM_Free( oe.vm );
 		oe.vm = NULL;
+	}
+	if ( oe.ipa ) {
+		unzClose( oe.ipa );
+		oe.ipa = NULL;
 	}
 	OE_AudioFreeAll();
 	OE_FilesShutdown();
@@ -1397,7 +1644,8 @@ void OE_Frame( void ) {
 	if ( !oe.vm )
 		return;
 
-	if ( oe.heldKey && Sys_Milliseconds() - oe.nextRepeat >= 0 ) {
+	if ( oe.heldKey && !( oe.game && !Q_stricmp( oe.game->dir, "doomrpg" ) && oe.heldKey == OE_AVK_SELECT ) &&
+		Sys_Milliseconds() - oe.nextRepeat >= 0 ) {
 		/* one repeat per due time; after a stall (map load, save) the shell did not send a burst */
 		OE_SendEvent( EVT_KEY, oe.heldKey, KB_AUTOREPEAT );
 		oe.nextRepeat += KEY_REPEAT_RATE;
@@ -1416,8 +1664,9 @@ void OE_Frame( void ) {
 		return;
 	}
 	for ( i = 0; i < oe.numScriptKeys; i++ ) {
-		if ( oe.scriptKeys[i].tick == oe.tick )
+		if ( oe.scriptKeys[i].tick == oe.tick ) {
 			OE_SendEvent( EVT_KEY, oe.scriptKeys[i].avk, 0 );
+		}
 	}
 	for ( i = 0; i < oe.numScriptCmds; i++ ) {
 		if ( oe.scriptCmds[i].tick == oe.tick )
@@ -1457,14 +1706,22 @@ qboolean OE_PipeMode( void ) {
 
 /* why game g did not start, for the user */
 static void OE_WhyNotStarted( const oeGameDesc_t *g, const char *dir, char *buf, int size ) {
-	if ( g && g->dsRom ) {
+	if ( g && g->ipaPackages ) {
+		Com_sprintf( buf, size, "%s could not start. It requires an IPA in %s and the %s module. See the console for details.",
+			g->title, FS_BuildOSPath( Cvar_VariableString( "fs_basepath" ), g->dir, "" ), g->moduleName );
+	} else if ( g && g->dsRom ) {
 		Com_sprintf( buf, size, "%s could not start.\n\nPut the dump of your Orcs & Elves DS cartridge, named %s, into\n%s\n(see the console log for details).",
 			g->title, g->dsRom, FS_BuildOSPath( Cvar_VariableString( "fs_basepath" ), g->dir, "" ) );
 	} else if ( g ) {
+		if ( g->assetPack ) {
+			Com_sprintf( buf, size, "%s could not start.\n\nPut the game data archive %s into\n%s\n(see the console log for details).",
+				g->title, g->assetPack, FS_BuildOSPath( Cvar_VariableString( "fs_basepath" ), g->dir, "" ) );
+			return;
+		}
 		Com_sprintf( buf, size, "%s could not start.\n\nPut your copy of the BREW game, %s and %s, into\n%s\n(see the console log for details).",
 			g->title, g->barName, g->modName, FS_BuildOSPath( Cvar_VariableString( "fs_basepath" ), g->dir, "" ) );
 	} else {
-		Com_sprintf( buf, size, "fs_game \"%s\" is not a supported game: use +set fs_game oe, oe2 or oeds", dir );
+		Com_sprintf( buf, size, "Unknown game folder \"%s\". Choose oe, oe2, oeds, doomrpg, d2rpg or wolf.", dir );
 	}
 }
 
@@ -1571,8 +1828,29 @@ int OE_InstalledGames( const oeGameDesc_t **list, int max ) {
 	int i, n = 0;
 	for ( i = 0; i < oe_numGames && n < max; i++ ) {
 		const char *base = Cvar_VariableString( "fs_basepath" ), *home = Cvar_VariableString( "fs_homepath" );
-		const char *file = oe_games[i].dsRom ? oe_games[i].dsRom : oe_games[i].barName;
+		const char *file = oe_games[i].dsRom ? oe_games[i].dsRom :
+			oe_games[i].assetPack ? oe_games[i].assetPack : oe_games[i].barName;
 		FILE *f = NULL;
+		if ( oe_games[i].ipaPackages ) {
+			char module[MAX_QPATH];
+			unzFile ipa;
+			Com_sprintf( module, sizeof( module ), "%s" ARCH_STRING DLL_EXT, oe_games[i].moduleName );
+			if ( home[0] )
+				f = fopen( FS_BuildOSPath( home, oe_games[i].dir, module ), "rb" );
+			if ( !f && base[0] )
+				f = fopen( FS_BuildOSPath( base, oe_games[i].dir, module ), "rb" );
+			if ( f ) {
+				fclose( f );
+				ipa = OE_FindIpa( &oe_games[i], qfalse );
+				if ( ipa ) {
+					unzClose( ipa );
+					list[n++] = &oe_games[i];
+				}
+			}
+			continue;
+		}
+		if ( !file )
+			continue;
 		if ( home[0] )
 			f = fopen( FS_BuildOSPath( home, oe_games[i].dir, file ), "rb" );
 		if ( !f && base[0] )

@@ -13,7 +13,10 @@
 
 #include "oe_public.h"
 
-/* BREW virtual key codes (AEEVCodes.h) */
+/* BREW virtual key codes (AEEVCodes.h). Some recovered game headers
+ * provide this same enum; share one definition when they are combined. */
+#ifndef OE_AVK_CODES_DEFINED
+#define OE_AVK_CODES_DEFINED
 enum {
 	AVK_0 = 0xE021, AVK_1, AVK_2, AVK_3, AVK_4, AVK_5, AVK_6, AVK_7, AVK_8, AVK_9,
 	AVK_STAR = 0xE02B, AVK_POUND = 0xE02C, AVK_POWER, AVK_END, AVK_SEND,
@@ -21,6 +24,7 @@ enum {
 	AVK_SOFT1 = 0xE036, AVK_SOFT2, AVK_SOFT3, AVK_SOFT4,
 	AVK_VOLUME_UP = 0xE047, AVK_VOLUME_DOWN = 0xE048
 };
+#endif
 
 /* BREW event codes used by the applet */
 enum {

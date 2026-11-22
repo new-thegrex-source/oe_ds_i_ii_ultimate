@@ -32,6 +32,9 @@ static int		lastError;
 void OE_FilesInit( const char *gameDir ) {
 	Com_Memset( files, 0, sizeof( files ) );
 	Q_strncpyz( saveDir, FS_BuildOSPath( Cvar_VariableString( "fs_homepath" ), gameDir, "" ), sizeof( saveDir ) );
+	if ( !Q_stricmp( gameDir, "wolf" ) || !Q_stricmp( gameDir, "d2rpg" ) ) {
+		Q_strncpyz( saveDir, FS_BuildOSPath( Cvar_VariableString( "fs_homepath" ), gameDir, "saves/" ), sizeof( saveDir ) );
+	}
 	/* FS_BuildOSPath leaves a trailing separator for the empty name */
 	lastError = SUCCESS;
 }
@@ -88,7 +91,10 @@ int OE_FileOpen( const char *name, int mode ) {
 		lastError = EFAILED;
 		return 0;
 	}
-	if ( mode & _OFM_CREATE ) {
+	if ( mode & OE_FILE_TRUNCATE ) {
+		FS_CreatePath( (char *)path );
+		fm = "w+b";
+	} else if ( mode & _OFM_CREATE ) {
 		if ( OE_FileExists( name ) ) {	/* BREW refuses to create over an existing file */
 			lastError = EFILEEXISTS;
 			return 0;
@@ -106,7 +112,7 @@ int OE_FileOpen( const char *name, int mode ) {
 	if ( mode & _OFM_APPEND )
 		fseek( f, 0, SEEK_END );
 	files[h].f = f;
-	files[h].writable = ( mode & ( _OFM_CREATE | _OFM_READWRITE | _OFM_APPEND ) ) != 0;
+	files[h].writable = ( mode & ( _OFM_CREATE | _OFM_READWRITE | _OFM_APPEND | OE_FILE_TRUNCATE ) ) != 0;
 	lastError = SUCCESS;
 	return h + 1;
 }

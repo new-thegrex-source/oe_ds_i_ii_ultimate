@@ -49,6 +49,12 @@ equ trap_Pointer                    -43
 equ trap_DsUiImage                  -44
 equ trap_HdSprite                   -45
 equ trap_HwMap                      -46
+equ trap_HwGameMap                  -47
+equ trap_WindowSize                 -48
+equ trap_DoomAssetSize              -106
+equ trap_DoomAssetRead              -107
+equ trap_DoomSoundLoad              -108
+equ trap_RpgLeaf                    -109
 
 ; the C library functions the engine runs natively for the QVM
 equ memset                          -101

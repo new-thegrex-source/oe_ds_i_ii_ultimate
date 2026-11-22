@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { OPT_HUD, OPT_SOFTKEYS, OPT_RESOLUTION, OPT_DISPLAY, OPT_FULLSCREEN, OPT_APPLY, OPT_MOVEMENT, OPT_JOYSTICK, OPT_GAMEPAD_REMAP, OPT_COUNT };
+enum { OPT_HUD, OPT_SOFTKEYS, OPT_RESOLUTION, OPT_DISPLAY, OPT_FULLSCREEN, OPT_APPLY, OPT_MOVEMENT, OPT_JOYSTICK, OPT_GAMEPAD_REMAP, OPT_REMASTERED_LIGHTING, OPT_COUNT };
 
 static int hudAtStart = -1;		/* oe_hudScale when the game laid out its screen */
 static int softkeysAtStart = -1;	/* oe_softkeyBar then */
@@ -54,13 +54,18 @@ int Options_softkeyBar(void)
 int Options_count(void)
 {
 	int i;
+	char game[32];
 
 	if (hudAtStart < 0)
 		hudAtStart = cvarInt("oe_hudScale");
 	Options_softkeyBar();
+	trap_Cvar_VariableStringBuffer("fs_game", game, sizeof(game));
 	numRows = 0;
 	for (i = 0; i < OPT_COUNT; i++) {
 		if (i == OPT_DISPLAY && cvarInt("r_numDisplays") < 2)
+			continue;
+		/* Remastered emitter metadata currently matches OE2's BREW sprites only. */
+		if (i == OPT_REMASTERED_LIGHTING && strcmp(game, "oe2"))
 			continue;
 		rows[numRows++] = i;
 	}
@@ -132,6 +137,10 @@ void Options_row(int i, char *label, char *value)
 	case OPT_GAMEPAD_REMAP:
 		strcpy(label, "Remap gamepad");
 		strcpy(value, "");
+		break;
+	case OPT_REMASTERED_LIGHTING:
+		strcpy(label, "Remastered lighting");
+		strcpy(value, cvarInt("r_oe_remasteredlighting") ? "On" : "Off");
 		break;
 	default:
 		label[0] = 0;
@@ -211,6 +220,9 @@ int Options_select(int i)
 		/* open the remap UI (engine side); layout is saved to base/gamepad_custom.cfg */
 		trap_Exec("gamepad_remap");
 		return 0;
+	case OPT_REMASTERED_LIGHTING:
+		cvarSetInt("r_oe_remasteredlighting", !cvarInt("r_oe_remasteredlighting"));
+		return 1;
 	}
 	return 0;
 }

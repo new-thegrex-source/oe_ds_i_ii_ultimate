@@ -12,6 +12,53 @@
 #include "render_local.h"
 #include "oe_hw.h"
 
+typedef struct {
+	int tile, red, green, blue, radius, power, height;
+} RemasteredLightSource;
+
+/* Source sprites and approximate light properties from the Remastered port.
+ * RGB uses 0..255; power is 100ths of a multiplier. */
+static const RemasteredLightSource remasteredLightSources[] = {
+	{116,255,107,26,230,220,-20}, {130,255,102,26,240,220,0},
+	{136,255,133,48,240,200,24},  {149,255,77,15,150,160,0},
+	{150,255,158,77,210,160,18},  {181,255,173,94,150,120,14},
+	{234,255,102,26,240,220,0},
+	{14,89,166,255,150,120,0}, {15,64,255,89,150,120,0},
+	{16,255,46,26,150,120,0}, {224,64,140,255,170,130,0},
+	{230,255,191,51,150,130,0}, {235,153,51,255,180,130,0},
+	{238,64,140,255,170,130,0}, {220,255,46,26,140,110,0},
+	{221,64,255,89,140,110,0}, {222,89,166,255,150,120,0},
+	{223,255,89,20,170,160,0}, {225,64,77,255,110,80,0},
+	{227,255,64,13,170,150,0}, {242,255,166,33,130,100,0},
+	{243,36,77,255,130,100,0}, {245,51,255,64,130,100,0},
+	{252,140,166,255,170,140,0}
+};
+
+static void Render_addRemasteredSpriteLight(const Sprite *sprite)
+{
+	uint32_t info;
+	int tile, i;
+	if (!Hw_inScene() || !sprite)
+		return;
+	info = sprite->info;
+	if (info & (0x10000u | 0x40000u))
+		return;
+	tile = info & 255;
+	if (tile == 116 && (!sprite->ent || !(sprite->ent->info & 0x4000000u)))
+		return;
+	if ((tile == 150 || tile == 181) && (info & 0x80000000u) && ((info >> 8) & 15) >= 4)
+		return;
+	for (i = 0; i < (int)(sizeof(remasteredLightSources) / sizeof(remasteredLightSources[0])); ++i) {
+		const RemasteredLightSource *src = &remasteredLightSources[i];
+		if (src->tile == tile) {
+			Hw_addLight(sprite->x, sprite->y, sprite->z + src->height, src->radius,
+			            src->red, src->green, src->blue, src->power);
+			return;
+		}
+	}
+}
+#include "oe_hw.h"
+
 /* Tables in the executable's data area (read from the user's .mod). */
 #define MOD_JITTER_TABLE   0x47168u /* int8[4]: tiny position jitter, used *2 */
 #define MOD_DIST_SQ_TABLE  0x45ebc  /* int32[15]: (64*k)^2, k = 1..15 (tile distance -> world dist^2) */
@@ -148,6 +195,7 @@ void Render_drawSprite(Render *render, Sprite *sprite)
 
 	if (info & SPRITE_HIDDEN)
 		return;
+	Render_addRemasteredSpriteLight(sprite);
 
 	int tile = info & 0xff;                 /* sprite id */
 	int tileKey = tile;                     /* id used for special cases; wall textures are offset */

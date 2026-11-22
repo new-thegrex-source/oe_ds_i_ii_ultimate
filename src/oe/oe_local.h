@@ -28,6 +28,10 @@ typedef struct oeGameDesc_s {
 	const char	*envPrefix;		/* developer/QA environment variables: OE_*, OE2_* */
 	const char	*dsRom;			/* Orcs & Elves DS: the cartridge dump (rom.nds); the .bar and .mod are
 								 * Orcs & Elves' (its HUD, menus and sounds), from this folder or oe */
+	const char	*moduleName;		/* VM name without .qvm: defaults to oegame; Doom RPG uses doomgame */
+	const char	*assetPack;		/* required data archive for games that do not use BREW .bar/.mod */
+	qboolean	forceQvm;		/* this game has logic only in its QVM, never a native DLL */
+	const char	*ipaPackages;	/* Prefix for resources in the game's IPA */
 } oeGameDesc_t;
 
 extern const oeGameDesc_t	oe_games[];

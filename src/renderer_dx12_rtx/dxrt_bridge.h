@@ -410,9 +410,12 @@ void GL_RegisterWorldLight(refEntity_t* ent, float x, float y, float z, float ra
 	int lightStyle, float r, float g, float b, lightDistanceType_t attenuation);
 void GL_FinishVertexBufferAllocation(void);
 void GL_LoadMegaTexture(D3D12_CPU_DESCRIPTOR_HANDLE& srvPtr);
+void GL_InitMegaTextures(void);
+void GL_RegisterTexture(const char* texturePath, int width, int height, byte* data);
 void GL_LoadMegaNormalTexture(D3D12_CPU_DESCRIPTOR_HANDLE& srvPtr);
 void GL_CreateInstanceInfo(D3D12_CPU_DESCRIPTOR_HANDLE& srvPtr);
 void GL_FindMegaTile(const char* name, float& x, float& y, float& width, float& height);
+void DXRT_RegisterWorldTexture(const char* logicalName, const char* imageName);
 void GL_Upload32(int textureId, unsigned* data, int width, int height, int mipmap, int alpha);
 void GL_DispatchRays(const vec3_t vieworg);
 

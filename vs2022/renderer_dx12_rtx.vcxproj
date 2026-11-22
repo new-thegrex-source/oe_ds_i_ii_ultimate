@@ -76,9 +76,20 @@
       <LanguageStandard>stdcpp17</LanguageStandard>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="..\src\renderer_dx12_rtx\dxrt_id4_proc.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\src\renderer_dx12_rtx\dxrt_world_load.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\src\renderer_dx12_rtx\dxrt_bridge.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\dxrt_id4_proc.h" />
     <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\d3d12_local.h" />
     <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\d3dx12.h" />
     <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\DXRHelper.h" />

@@ -24,7 +24,7 @@ ZLIB     = adler32 crc32 inffast inflate inftrees zutil
 OE       = oe_audio oe_bar oe_files oe_host oe_pmd oe_qcelp oe_res oe_server
 SERVER_SRC = $(wildcard src/server/*.c)
 HEADLESS_SRC = $(SERVER_SRC) $(QCOMMON:%=src/qcommon/%.c) $(ZLIB:%=src/zlib/%.c) $(OE:%=src/oe/%.c) \
-           src/sys/con_tty.c src/sys/con_log.c src/sys/sys_main.c src/sys/sys_unix.c src/null/cl_null.c src/renderer/tr_oe_sprite2d.c src/renderer/tr_oe_raster.c src/renderer/tr_oe_palette.c src/renderer/tr_oe_primitives.c
+           src/sys/con_tty.c src/sys/con_log.c src/sys/sys_main.c src/sys/sys_unix.c src/null/cl_null.c src/renderer/tr_oe_sprite2d.c src/renderer/tr_oe_raster.c src/renderer/tr_oe_palette.c src/renderer/tr_oe_primitives.c src/renderer/tr_rpg_map.c
 CLIENT_SRC = $(SERVER_SRC) $(QCOMMON:%=src/qcommon/%.c) $(ZLIB:%=src/zlib/%.c) $(OE:%=src/oe/%.c) src/sdl/sdl_xinput.c src/sdl/sdl_gamepad.c \
            $(wildcard src/renderer/*.c) src/client/cl_console.c src/client/cl_keys.c src/client/cl_main.c src/client/cl_network.c \
            src/client/cl_mod.c src/client/cl_scrn.c src/client/cl_hw.c src/client/cl_dsmap.c src/client/cl_dsimage.c src/client/cl_ui.c src/sdl/sdl_gamma.c src/sdl/sdl_glimp.c src/sdl/sdl_input.c \
