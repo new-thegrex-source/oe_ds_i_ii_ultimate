@@ -9,6 +9,7 @@
 
 #include "render_local.h"
 #include "oe_hw.h"
+#include "brew_door_ops.h"
 
 #define RES_SINTABLE  1001
 #define RES_PALETTES  1003
@@ -1091,6 +1092,8 @@ int Render_beginLoadMapData(Render *r)
 			bc[0] = Resource_shiftByte(buf);
 			bc[1] = Resource_shiftInt(buf);
 			bc[2] = Resource_shiftInt(buf);
+			if (OE2_IsDoorOpcode(bc[0]) && (uint32_t)bc[1] < (uint32_t)r->numLines)
+				r->lines[bc[1]].flags |= LINE_SCRIPT_DOOR;
 			if (bc[0] == 0x22) { /* CHANGESPRITE: preload the new sprite / wall texture */
 				int v = bc[1] >> 13;
 				if (v >= 0x101)

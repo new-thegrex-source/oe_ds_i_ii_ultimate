@@ -9,23 +9,29 @@
 tr_shader_program* g_compute_shader_hblur = nullptr;
 tr_shader_program* g_compute_shader_vblur = nullptr;
 
-#define MAX_COMPOSITE_SECTIONS 20
+extern bool g_clHwOnlyFrame;
 
-tr_descriptor_set* g_compute_desc_set_hblur[MAX_COMPOSITE_SECTIONS];
-tr_descriptor_set* g_compute_desc_set_vblur[MAX_COMPOSITE_SECTIONS];
+// Both compute passes cover the whole frame.
 
-tr_pipeline*	   g_compute_pipeline_hblur[MAX_COMPOSITE_SECTIONS];
-tr_pipeline*	   g_compute_pipeline_vblur[MAX_COMPOSITE_SECTIONS];
+tr_descriptor_set* g_compute_desc_set_hblur;
+tr_descriptor_set* g_compute_desc_set_vblur;
+
+tr_pipeline*	   g_compute_pipeline_hblur;
+tr_pipeline*	   g_compute_pipeline_vblur;
 
 struct CompositePostUniformBuffer_t
 {
-	int xoffset;
-	int yoffset;
+	
+    int fxaa;
+    int uiOnly;
+    int ao, scaled;
+    int upscaled, inputWidth, inputHeight, reserved;
+    int viewX, viewY, viewWidth, viewHeight;
 };
 
-static tr_buffer* m_composite_uniform_buffer[20];
+static tr_buffer* m_composite_uniform_buffer;
 
-void			  GL_InitCompositePass( tr_texture* albedoPass, tr_texture* lightPass, tr_texture* compositeStagingPass, tr_texture* compositePass, tr_texture* uiTexturePass )
+void			  GL_InitCompositePass( tr_texture* albedoPass, tr_texture* lightPass, tr_texture* compositeStagingPass, tr_texture* compositePass, tr_texture* uiTexturePass, tr_texture* ambientOcclusion, tr_texture* reconstructed )
 {
 	Com_Printf( "Init Composite Pass...\n" );
 
@@ -62,9 +68,9 @@ void			  GL_InitCompositePass( tr_texture* albedoPass, tr_texture* lightPass, tr
 		tr_create_shader_program_compute( renderer, ( uint32_t )sShader.size(), ( LPBYTE )sShader.c_str(), "hblur_main", &g_compute_shader_hblur );
 		tr_create_shader_program_compute( renderer, ( uint32_t )sShader.size(), ( LPBYTE )sShader.c_str(), "vblur_main", &g_compute_shader_vblur );
 
-		for( int i = 0; i < 20; i++ )
+		
 		{
-			std::vector<tr_descriptor> descriptors( 5 );
+			std::vector<tr_descriptor> descriptors( 7 );
 			descriptors[0].type			 = tr_descriptor_type_texture_srv;
 			descriptors[0].count		 = 1;
 			descriptors[0].binding		 = 0;
@@ -90,38 +96,49 @@ void			  GL_InitCompositePass( tr_texture* albedoPass, tr_texture* lightPass, tr
 			descriptors[4].binding		 = 4;
 			descriptors[4].shader_stages = tr_shader_stage_comp;
 
-			tr_create_descriptor_set( renderer, ( uint32_t )descriptors.size(), descriptors.data(), &g_compute_desc_set_hblur[i] );
-			tr_create_descriptor_set( renderer, ( uint32_t )descriptors.size(), descriptors.data(), &g_compute_desc_set_vblur[i] );
+            for (int slot = 5; slot <= 6; ++slot) {
+                descriptors[slot] = descriptors[4];
+                descriptors[slot].binding = slot;
+            }
+            tr_create_descriptor_set(renderer, (uint32_t)descriptors.size(), descriptors.data(), &g_compute_desc_set_hblur);
+			tr_create_descriptor_set( renderer, ( uint32_t )descriptors.size(), descriptors.data(), &g_compute_desc_set_vblur );
 
 			tr_pipeline_settings pipeline_settings = {};
-			tr_create_compute_pipeline( renderer, g_compute_shader_hblur, g_compute_desc_set_hblur[i], &pipeline_settings, &g_compute_pipeline_hblur[i] );
-			tr_create_compute_pipeline( renderer, g_compute_shader_vblur, g_compute_desc_set_vblur[i], &pipeline_settings, &g_compute_pipeline_vblur[i] );
+			tr_create_compute_pipeline( renderer, g_compute_shader_hblur, g_compute_desc_set_hblur, &pipeline_settings, &g_compute_pipeline_hblur );
+			tr_create_compute_pipeline( renderer, g_compute_shader_vblur, g_compute_desc_set_vblur, &pipeline_settings, &g_compute_pipeline_vblur );
 
-			tr_create_uniform_buffer( renderer, sizeof( PostUniformBuffer_t ), true, &m_composite_uniform_buffer[i] );
+			tr_create_uniform_buffer( renderer, sizeof( CompositePostUniformBuffer_t ), true, &m_composite_uniform_buffer );
 
 			// Update descriptor sets
 			{
 				// hblur
-				g_compute_desc_set_hblur[i]->descriptors[0].textures[0]		   = lightPass;
-				g_compute_desc_set_hblur[i]->descriptors[1].textures[0]		   = albedoPass;
-				g_compute_desc_set_hblur[i]->descriptors[2].textures[0]		   = compositeStagingPass;
-				g_compute_desc_set_hblur[i]->descriptors[3].uniform_buffers[0] = m_composite_uniform_buffer[i];
-				g_compute_desc_set_hblur[i]->descriptors[4].textures[0]		   = uiTexturePass;
-				tr_update_descriptor_set( renderer, g_compute_desc_set_hblur[i] );
+				g_compute_desc_set_hblur->descriptors[0].textures[0]		   = lightPass;
+				g_compute_desc_set_hblur->descriptors[1].textures[0]		   = albedoPass;
+				g_compute_desc_set_hblur->descriptors[2].textures[0]		   = compositeStagingPass;
+				g_compute_desc_set_hblur->descriptors[3].uniform_buffers[0] = m_composite_uniform_buffer;
+				g_compute_desc_set_hblur->descriptors[4].textures[0]		   = uiTexturePass;
+				g_compute_desc_set_hblur->descriptors[5].textures[0] = ambientOcclusion;
+                g_compute_desc_set_hblur->descriptors[6].textures[0] = reconstructed;
+                tr_update_descriptor_set(renderer, g_compute_desc_set_hblur);
 				// vblur
-				g_compute_desc_set_vblur[i]->descriptors[0].textures[0]		   = compositeStagingPass;
-				g_compute_desc_set_vblur[i]->descriptors[1].textures[0]		   = albedoPass;
-				g_compute_desc_set_vblur[i]->descriptors[2].textures[0]		   = compositePass;
-				g_compute_desc_set_vblur[i]->descriptors[3].uniform_buffers[0] = m_composite_uniform_buffer[i];
-				g_compute_desc_set_vblur[i]->descriptors[4].textures[0]		   = uiTexturePass;
-				tr_update_descriptor_set( renderer, g_compute_desc_set_vblur[i] );
+				g_compute_desc_set_vblur->descriptors[0].textures[0]		   = compositeStagingPass;
+				g_compute_desc_set_vblur->descriptors[1].textures[0]		   = albedoPass;
+				g_compute_desc_set_vblur->descriptors[2].textures[0]		   = compositePass;
+				g_compute_desc_set_vblur->descriptors[3].uniform_buffers[0] = m_composite_uniform_buffer;
+				g_compute_desc_set_vblur->descriptors[4].textures[0]		   = uiTexturePass;
+				g_compute_desc_set_vblur->descriptors[5].textures[0] = ambientOcclusion;
+                g_compute_desc_set_vblur->descriptors[6].textures[0] = reconstructed;
+                tr_update_descriptor_set(renderer, g_compute_desc_set_vblur);
 			}
 		}
 	}
 }
 
 void GL_CompositePass(
-	tr_texture* albedoPass, tr_texture* lightPass, tr_texture* compositeStagingPass, tr_texture* compositePas, ID3D12GraphicsCommandList4* cmdList, ID3D12CommandAllocator* commandAllocator )
+	tr_texture* albedoPass, tr_texture* lightPass, tr_texture* compositeStagingPass, tr_texture* compositePas,
+    ID3D12GraphicsCommandList4* cmdList, ID3D12CommandAllocator* commandAllocator,
+    bool ao, bool scaled, bool upscaled, int inputWidth, int inputHeight,
+    int viewX, int viewY, int viewWidth, int viewHeight)
 {
 	tr_cmd		cmd	 = {};
 	tr_cmd_pool pool = {};
@@ -131,43 +148,27 @@ void GL_CompositePass(
 	cmd.cmd_pool	  = &pool;
 	cmd.dx_cmd_list	  = cmdList;
 
-	int section		= 0;
-	int numhsection = ceil( ( ( float )glConfig.vidWidth ) / 1024.0f );
-	int numvsection = ceil( ( ( float )glConfig.vidHeight ) / 1024.0f );
-	for( int x = 0; x < numhsection; x++ )
-	{
-		for( int y = 0; y < numvsection; y++ )
-		{
-			CompositePostUniformBuffer_t buffer;
-			buffer.xoffset = x * 1024;
-			buffer.yoffset = y * 1024;
-			memcpy( m_composite_uniform_buffer[section]->cpu_mapped_address, &buffer, sizeof( PostUniformBuffer_t ) );
-			// tr_update_un
+    const CompositePostUniformBuffer_t settings = {
+        ri.Cvar_Get("r_useFXAA", "0", CVAR_ARCHIVE)->integer,
+        g_clHwOnlyFrame, ao, scaled, upscaled, inputWidth, inputHeight, 0,
+        viewX, viewY, viewWidth, viewHeight
+    };
+    memcpy(m_composite_uniform_buffer->cpu_mapped_address, &settings, sizeof(settings));
+    const int width = compositePas->width;
+    const int height = compositePas->height;
+    constexpr int tileSize = 1024;
 
-			// hblur
-			{
-				tr_cmd_image_transition( &cmd, compositeStagingPass, tr_texture_usage_sampled_image, tr_texture_usage_storage_image );
-				tr_cmd_bind_pipeline( &cmd, g_compute_pipeline_hblur[section] );
-				tr_cmd_bind_descriptor_sets( &cmd, g_compute_pipeline_hblur[section], g_compute_desc_set_hblur[section] );
-				const int num_groups_x = 1;
-				const int num_groups_y = glConfig.vidHeight;
-				const int num_groups_z = 1;
-				tr_cmd_dispatch( &cmd, num_groups_x, num_groups_y, num_groups_z );
-				tr_cmd_image_transition( &cmd, compositeStagingPass, tr_texture_usage_storage_image, tr_texture_usage_sampled_image );
-			}
-			// vbblur
-			{
-				tr_cmd_image_transition( &cmd, compositePas, tr_texture_usage_sampled_image, tr_texture_usage_storage_image );
-				tr_cmd_bind_pipeline( &cmd, g_compute_pipeline_vblur[section] );
-				tr_cmd_bind_descriptor_sets( &cmd, g_compute_pipeline_vblur[section], g_compute_desc_set_vblur[section] );
-				const int num_groups_x = glConfig.vidWidth;
-				const int num_groups_y = 1;
-				const int num_groups_z = 1;
-				tr_cmd_dispatch( &cmd, num_groups_x, num_groups_y, num_groups_z );
-				tr_cmd_image_transition( &cmd, compositePas, tr_texture_usage_storage_image, tr_texture_usage_sampled_image );
-			}
+    if (!settings.uiOnly && !settings.scaled) {
+        tr_cmd_image_transition(&cmd, compositeStagingPass, tr_texture_usage_sampled_image, tr_texture_usage_storage_image);
+        tr_cmd_bind_pipeline(&cmd, g_compute_pipeline_hblur);
+        tr_cmd_bind_descriptor_sets(&cmd, g_compute_pipeline_hblur, g_compute_desc_set_hblur);
+        tr_cmd_dispatch(&cmd, (width + tileSize - 1) / tileSize, height, 1);
+        tr_cmd_image_transition(&cmd, compositeStagingPass, tr_texture_usage_storage_image, tr_texture_usage_sampled_image);
+    }
 
-			section++;
-		}
-	}
+    tr_cmd_image_transition(&cmd, compositePas, tr_texture_usage_sampled_image, tr_texture_usage_storage_image);
+    tr_cmd_bind_pipeline(&cmd, g_compute_pipeline_vblur);
+    tr_cmd_bind_descriptor_sets(&cmd, g_compute_pipeline_vblur, g_compute_desc_set_vblur);
+    tr_cmd_dispatch(&cmd, width, (height + tileSize - 1) / tileSize, 1);
+    tr_cmd_image_transition(&cmd, compositePas, tr_texture_usage_storage_image, tr_texture_usage_sampled_image);
 }

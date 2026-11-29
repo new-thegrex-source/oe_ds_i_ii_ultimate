@@ -49,6 +49,7 @@ static bool DXRT_FileExists(const char* name) {
  * requested or when a requested .bsp has no valid IBSP header and its matching
  * compiled render-world file exists. */
 void DXRT_LoadWorld(const char* name) {
+	DXRT_ClearIdTech4Lighting();
 	if (!name || !name[0]) return;
 	if (DXRT_HasExtension(name, ".proc")) {
 		DXRT_LoadWorldIdTech4Proc(name);

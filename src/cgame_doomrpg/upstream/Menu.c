@@ -16,6 +16,14 @@
 #include "EntityDef.h"
 #include "Sound.h"
 #include "SDL_Video.h"
+
+extern int DoomPort_GetMoveMode(void);
+extern void DoomPort_SetMoveMode(int mode);
+
+static const char *DoomPort_MoveModeName(int mode)
+{
+	return mode == 1 ? "Steps" : mode == 2 ? "Real time" : "Turns";
+}
 #include "oe_vm.h"
 
 #define MAXSTORES 4
@@ -455,6 +463,10 @@ void Menu_initMenu(Menu_t* menu, int i)
 			if (i == MENU_MAIN_OPTIONS) {
 				MenuItem_Set2(&menuSystem->items[menuSystem->numItems++], "Game Style:",
 					menu->doomRpg->enhancedStyle ? "Enhanced" : "Vanilla", 0, 0);
+			}
+			if (menu->doomRpg->enhancedStyle) {
+				MenuItem_Set2(&menuSystem->items[menuSystem->numItems++], "Movement:",
+					(char *)DoomPort_MoveModeName(DoomPort_GetMoveMode()), 0, 0);
 			}
 
 
@@ -1377,9 +1389,21 @@ int Menu_select(Menu_t* menu, int menuId, int itemId)
 						return MENU_SOUND;
 					}
 				}
+				else if (doomRpg->enhancedStyle &&
+				         ((menuId == MENU_MAIN_OPTIONS && itemId == 5) ||
+				          (menuId == MENU_INGAME_OPTIONS && itemId == 4))) {
+					int mode = (DoomPort_GetMoveMode() + 1) % 3;
+					DoomPort_SetMoveMode(mode);
+					strncpy(menuSystem->items[itemId].textField2, DoomPort_MoveModeName(mode),
+					        sizeof(menuSystem->items[itemId].textField2));
+					menuSystem->paintMenu = true;
+					return menuSystem->menu;
+				}
 				else if (menuId == MENU_MAIN_OPTIONS && itemId == 4) { // Requires a new game
 					doomRpg->enhancedStyle = !doomRpg->enhancedStyle;
-					Game_deleteSaveFiles(doomRpg->game);
+					trap_Cvar_Set("doom_gameStyle", doomRpg->enhancedStyle ? "1" : "0");
+					if (!doomRpg->enhancedStyle)
+						DoomPort_SetMoveMode(0);
 					strncpy(menuSystem->items[itemId].textField2, doomRpg->enhancedStyle ? "Enhanced" : "Vanilla", sizeof(menuSystem->items[itemId].textField2));
 					Game_saveConfig(doomRpg->game, 0);
 					menuSystem->paintMenu = true;

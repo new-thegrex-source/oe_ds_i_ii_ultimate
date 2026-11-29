@@ -397,8 +397,6 @@ extern int   numWorldLights;
 void GL_InitRaytracing(int width, int height);
 void GL_WaitForPreviousFrame(void);
 void GL_CreateTopLevelAccelerationStructs(bool forceUpdate);
-void GL_InitCompositePass(tr_texture* albedo, tr_texture* light, tr_texture* compositeStaging, tr_texture* composite, tr_texture* uiTexture);
-void GL_CompositePass(tr_texture* albedo, tr_texture* light, tr_texture* compositeStaging, tr_texture* composite, ID3D12GraphicsCommandList4* cmdList, ID3D12CommandAllocator* commandAllocator);
 void GL_InitClearPass(tr_texture* lightPass);
 void GL_ClearLightPass(tr_texture* lightPass, ID3D12GraphicsCommandList4* cmdList, ID3D12CommandAllocator* commandAllocator);
 void GL_InitUI(void);
@@ -416,6 +414,7 @@ void GL_LoadMegaNormalTexture(D3D12_CPU_DESCRIPTOR_HANDLE& srvPtr);
 void GL_CreateInstanceInfo(D3D12_CPU_DESCRIPTOR_HANDLE& srvPtr);
 void GL_FindMegaTile(const char* name, float& x, float& y, float& width, float& height);
 void DXRT_RegisterWorldTexture(const char* logicalName, const char* imageName);
+bool DXRT_RegisterWorldMaterialMaps(const char* logicalName, const char* const paths[4], float tile[4]);
 void GL_Upload32(int textureId, unsigned* data, int width, int height, int mipmap, int alpha);
 void GL_DispatchRays(const vec3_t vieworg);
 

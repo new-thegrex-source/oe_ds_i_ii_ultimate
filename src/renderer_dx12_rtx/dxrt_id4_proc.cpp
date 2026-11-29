@@ -1,10 +1,12 @@
 #include "d3d12/d3d12_local.h"
 #include "dxrt_id4_proc.h"
 
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -14,7 +16,11 @@ const int kMaxProcModels = 16384;
 const int kMaxProcSurfaces = 262144;
 const int kMaxProcVerts = 4 * 1024 * 1024;
 const int kMaxProcIndexes = 12 * 1024 * 1024;
-static std::unordered_map<std::string, std::string> s_id4DiffuseMaps;
+static std::unordered_map<std::string, std::string> s_id4DiffuseMaps, s_id4NormalMaps, s_id4HeightMaps;
+using Id4MaterialMaps = std::array<std::string, 4>;
+using Id4MaterialTile = std::array<float, 4>;
+static std::unordered_map<std::string, Id4MaterialMaps> s_id4MaterialMaps;
+static constexpr const char* materialMapKeywords[] = {"roughnessmap", "metallicmap", "specularmap", "occlusionmap"};
 static bool s_id4MaterialScriptsScanned = false;
 
 class ProcLexer {
@@ -256,6 +262,12 @@ static void IndexId4MaterialScript(const char* qpath) {
 			if (tokens[j] == "{") { ++depth; continue; }
 			if (tokens[j] == "}") { --depth; continue; }
 			if (depth <= 0 || j + 1 >= tokens.size()) continue;
+			if (depth == 1)
+				for (size_t channel = 0; channel < 4; ++channel)
+					if (tokens[j] == materialMapKeywords[channel])
+						s_id4MaterialMaps[name][channel] = tokens[j + 1];
+			if (tokens[j] == "heightmap") s_id4HeightMaps[name] = tokens[j + 1];
+			if (tokens[j] == "bumpmap") s_id4NormalMaps[name] = tokens[j + 1];
 			if (tokens[j] == "diffusemap" && diffuseMap.empty()) diffuseMap = tokens[j + 1];
 			else if (tokens[j] == "map" && ordinaryMap.empty()) ordinaryMap = tokens[j + 1];
 		}
@@ -298,6 +310,95 @@ bool DXRT_ParseIdTech4Proc(const char* data, size_t length, dxrtId4World_t* worl
 	return parser.Parse(*world, *error);
 }
 
+namespace {
+struct Id4Light {
+	float origin[3], color[3], radius;
+};
+std::vector<Id4Light> id4Lights;
+bool id4WorldLoaded;
+
+bool ParseLightVector(const std::string& value, float out[3]) {
+	float parsed[3];
+	if (sscanf(value.c_str(), "%f %f %f", &parsed[0], &parsed[1], &parsed[2]) != 3)
+		return false;
+	for (float v : parsed)
+		if (!std::isfinite(v)) return false;
+	memcpy(out, parsed, sizeof(parsed));
+	return true;
+}
+
+void ReadId4Lights(const char* data, size_t size) {
+	ProcLexer lexer(data, size);
+	std::string key, value, classname;
+	int depth = 0;
+	Id4Light light = {};
+	bool hasOrigin = false;
+	while (lexer.Next(key)) {
+		if (key == "{") {
+			if (++depth == 1) {
+				light = {{0, 0, 0}, {1, 1, 1}, 300};
+				classname.clear();
+				hasOrigin = false;
+			}
+			continue;
+		}
+		if (key == "}") {
+			if (depth == 0) return;
+			if (--depth == 0 && classname == "light" && hasOrigin && light.radius > 0.0f) {
+				id4Lights.push_back(light);
+				if (id4Lights.size() == 1024) return;
+			}
+			continue;
+		}
+		if (depth != 1) continue;
+		if (!lexer.Next(value)) return;
+		if (key == "classname") classname = value;
+		else if (key == "origin") hasOrigin = ParseLightVector(value, light.origin);
+		else if (key == "_color") ParseLightVector(value, light.color);
+		else if (key == "light_radius") {
+			float radius[3];
+			if (ParseLightVector(value, radius))
+				light.radius = std::fmax(radius[0], std::fmax(radius[1], radius[2]));
+		} else if (key == "light") {
+			float radius = 0;
+			if (sscanf(value.c_str(), "%f", &radius) == 1 && std::isfinite(radius))
+				light.radius = radius;
+		}
+	}
+}
+}
+
+static std::vector<DxrtWallSpan> oe2Walls;
+static std::vector<DxrtWallSpan> lowWalls;
+static dxrMesh_t* lowWorld = nullptr; // owned by dxrMeshList
+dxrMesh_t* DXRT_ActiveWorldMesh() {
+	if (lowWorld && (tr.dxr_refdef.rdflags & RDF_OE2_LOW_CEILING)) return lowWorld;
+	return dxrMeshList.empty() ? nullptr : dxrMeshList.front();
+}
+const std::vector<DxrtWallSpan>& DXRT_Oe2Walls() {
+	return lowWorld && (tr.dxr_refdef.rdflags & RDF_OE2_LOW_CEILING) ? lowWalls : oe2Walls;
+}
+
+void DXRT_ClearIdTech4Lighting() {
+    oe2Walls.clear();
+    lowWalls.clear();
+    lowWorld = nullptr;
+	id4WorldLoaded = false;
+	id4Lights.clear();
+}
+
+bool DXRT_IdTech4LightingActive() {
+	return id4WorldLoaded && !(tr.dxr_refdef.rdflags & RDF_NOWORLDMODEL) &&
+		ri.Cvar_Get("r_id4RayLighting", "1", CVAR_ARCHIVE)->integer != 0;
+}
+
+void DXRT_SubmitIdTech4Lights() {
+	if (!DXRT_IdTech4LightingActive() || (tr.dxr_refdef.rdflags & RDF_OE2_LIVE_LIGHTS)) return;
+	for (const auto& light : id4Lights)
+		GL_RegisterWorldLight(nullptr, light.origin[0], light.origin[1], light.origin[2],
+			light.radius, 0, light.color[0], light.color[1], light.color[2], LD_INFINITE);
+}
+
 void DXRT_LoadWorldIdTech4Proc(const char* name) {
 	if (!name || !name[0]) return;
 	void* buffer = nullptr;
@@ -330,7 +431,12 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 	mesh->alphaSurface = qfalse;
 	mesh->startSceneVertex = (int)sceneVertexes.size();
 	mesh->numSceneVertexes = 0;
-	int numSurfaces = 0;
+	int numBumpSurfaces = 0, numHeightSurfaces = 0;
+	std::map<Id4MaterialMaps, Id4MaterialTile> materialTiles;
+	int numPbrSurfaces = 0;
+	const bool brew2 = actualName.find("maps/oe2_")==0;
+    bool hasUpperTier = false;
+    int numSurfaces = 0;
 	int numTriangles = 0;
 	for (size_t m = 0; m < world.models.size(); ++m) {
 		const dxrtId4Model_t& model = world.models[m];
@@ -338,24 +444,87 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 			const dxrtId4Surface_t& surface = model.surfaces[s];
 			float tile[4] = { -1.0f, 0.0f, 0.0f, 0.0f };
 			const std::string diffuseMap = ResolveId4DiffuseMap(surface.material);
-			DXRT_RegisterWorldTexture(surface.material.c_str(), diffuseMap.c_str());
-			GL_FindMegaTile(surface.material.c_str(), tile[0], tile[1], tile[2], tile[3]);
-			const bool hasTile = tile[0] >= 0.0f && tile[1] >= 0.0f && tile[2] > 0.0f && tile[3] > 0.0f;
+            const char* textureName = diffuseMap.c_str() + (diffuseMap.find_last_of('/') + 1);
+            const char floorPrefix[] = "Textures/FTEXELS_HD/";
+            const bool floorTexture = !_strnicmp(diffuseMap.c_str(), floorPrefix, sizeof(floorPrefix) - 1);
+            const bool wood = !Q_stricmp(textureName, "WALL0.png") || !Q_stricmp(textureName, "WALL4.png") ||
+                !Q_stricmp(textureName, "WALL5.png") || !Q_stricmp(textureName, "WALL7.png") ||
+                !Q_stricmp(textureName, "WALL8.png");
+            const bool bandedStone = !Q_stricmp(textureName, "WALL28.png");
+            const bool masonry = !Q_stricmp(textureName, "WALL1.png") || !Q_stricmp(textureName, "WALL2.png") ||
+                !Q_stricmp(textureName, "WALL14.png") || !Q_stricmp(textureName, "WALL21.png") ||
+                !Q_stricmp(textureName, "WALL22.png");
+			/* Multiple BREW tile IDs can point at the same 2K override. */
+			DXRT_RegisterWorldTexture(diffuseMap.c_str(), diffuseMap.c_str());
+			GL_FindMegaTile(diffuseMap.c_str(), tile[0], tile[1], tile[2], tile[3]);
+			float heightTile[4] = {-1, -1, 0, 0};
+            const auto height = s_id4HeightMaps.find(surface.material);
+            if (height != s_id4HeightMaps.end() && (ri.FS_ReadFile)(height->second.c_str(), nullptr)>0) {
+                DXRT_RegisterWorldTexture(height->second.c_str(), height->second.c_str());
+                GL_FindMegaTile(height->second.c_str(),heightTile[0],heightTile[1],heightTile[2],heightTile[3]);
+            }
+            const bool hasHeight = heightTile[0]>=0 && heightTile[2]>0 && heightTile[3]>0;
+            if (hasHeight) ++numHeightSurfaces;
+            float bumpTile[4] = {-1, -1, 0, 0};
+            const auto bump = s_id4NormalMaps.find(surface.material);
+            if (bump != s_id4NormalMaps.end() && (ri.FS_ReadFile)(bump->second.c_str(), nullptr)>0) {
+                DXRT_RegisterWorldTexture(bump->second.c_str(), bump->second.c_str());
+                GL_FindMegaTile(bump->second.c_str(), bumpTile[0], bumpTile[1], bumpTile[2], bumpTile[3]);
+            }
+            const bool hasTile = tile[0] >= 0.0f && tile[1] >= 0.0f && tile[2] > 0.0f && tile[3] > 0.0f;
+			if (bumpTile[0]>=0 && bumpTile[2]>0) ++numBumpSurfaces;
+			Id4MaterialTile materialTile{};
+			const auto maps = s_id4MaterialMaps.find(surface.material);
+			if (maps != s_id4MaterialMaps.end()) {
+				const auto& images = maps->second;
+				auto [cached, inserted] = materialTiles.try_emplace(images, Id4MaterialTile{});
+				if (inserted) {
+					const std::string key = "*id4Material" + std::to_string(materialTiles.size());
+					const char* paths[4] = {images[0].c_str(), images[1].c_str(), images[2].c_str(), images[3].c_str()};
+					if (!DXRT_RegisterWorldMaterialMaps(key.c_str(), paths, cached->second.data())) {
+						cached->second = {};
+						ri.Printf(PRINT_WARNING, "DXRT: material maps unavailable for '%s'\n", surface.material.c_str());
+					}
+				}
+				materialTile = cached->second;
+				if (materialTile[2] > 0) ++numPbrSurfaces;
+			}
 			++numSurfaces;
 			for (size_t ix = 0; ix + 2 < surface.indexes.size(); ix += 3) {
 				for (int corner = 0; corner < 3; ++corner) {
 					const dxrtId4Vertex_t& src = surface.vertices[(size_t)surface.indexes[ix + corner]];
 					dxrVertex_t dst = {};
 					memcpy(dst.xyz, src.xyz, sizeof(src.xyz));
+                    if (brew2 && dst.xyz[2] > 64) hasUpperTier = true;
 					dst.st[0] = src.st[0]; dst.st[1] = src.st[1]; dst.st[2] = 0.0f;
 					memcpy(dst.normal, src.normal, sizeof(src.normal));
-					if (hasTile) memcpy(dst.vtinfo, tile, sizeof(tile));
+					memcpy(dst.materialTile, materialTile.data(), sizeof(dst.materialTile));
+                    if (bumpTile[0]>=0 && bumpTile[2]>0 && bumpTile[3]>0) {
+                        dst.st[2] = -4; // id4 normal tile stored in the unused tangent slot
+                        memcpy(dst.tangent,bumpTile,sizeof(bumpTile));
+                    }
+					if (hasHeight) {
+                        dst.st[2] = dst.st[2] == -4 ? -5 : -6;
+                        memcpy(dst.binormal,heightTile,sizeof(heightTile));
+                    }
+                    // Hit.hlsl uses the fractional part of st.z for the Id4 surface finish.
+                    if (brew2 && floorTexture && src.normal[2] > 0.95f) dst.st[2] += 0.75f;
+                    else if (brew2 && wood) dst.st[2] += 0.25f;
+                    else if (brew2 && bandedStone) dst.st[2] += 0.875f;
+                    else if (brew2 && masonry) dst.st[2] += 0.50f;
+                    if (hasTile) memcpy(dst.vtinfo, tile, sizeof(tile));
 					else { dst.vtinfo[0] = -1.0f; dst.vtinfo[1] = dst.vtinfo[2] = dst.vtinfo[3] = 0.0f; }
 					sceneVertexes.push_back(dst);
 					mesh->meshTriVertexes.push_back(dst);
 					++mesh->numSceneVertexes;
 				}
-				++numTriangles;
+				if (brew2 && ix%6==0) {
+                    const auto* t=&sceneVertexes[sceneVertexes.size()-3];
+                    float dx=t[1].xyz[0]-t[0].xyz[0],dy=t[1].xyz[1]-t[0].xyz[1];
+                    if (std::fabs(t[0].normal[2])<0.01f && dx*dx+dy*dy>0 && t[2].xyz[2]>t[0].xyz[2])
+                        oe2Walls.push_back({t[0].xyz[0],t[0].xyz[1],dx,dy,t[0].xyz[2],t[2].xyz[2]});
+                }
+                ++numTriangles;
 			}
 		}
 	}
@@ -366,8 +535,34 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 	}
 	if (dxrMeshList.empty()) dxrMeshList.push_back(mesh);
 	else dxrMeshList[0] = mesh;
+	if (hasUpperTier) {
+		lowWorld = new dxrMesh_t();
+		lowWorld->alphaSurface = qfalse;
+		lowWorld->startSceneVertex = (int)sceneVertexes.size();
+		for (auto vertex : mesh->meshTriVertexes) {
+			vertex.xyz[2] = std::fmin(vertex.xyz[2], 64.0f);
+			sceneVertexes.push_back(vertex);
+		}
+		lowWorld->numSceneVertexes = mesh->numSceneVertexes;
+		dxrMeshList.push_back(lowWorld);
+		for (auto wall : oe2Walls) {
+			wall.high = std::fmin(wall.high, 64.0f);
+			if (wall.high > wall.low) lowWalls.push_back(wall);
+		}
+	}
 	ri.Printf(PRINT_ALL, "DXRT: id Tech 4 .proc '%s': models=%d surfaces=%d triangles=%d areas=%d portals=%d nodes=%d\n",
 		actualName.c_str(), (int)world.models.size(), numSurfaces, numTriangles,
 		world.numAreas, (int)world.portals.size(), (int)world.areaNodes.size());
+	ri.Printf(PRINT_ALL,"DXRT: %d surfaces with normal maps\n",numBumpSurfaces);
+	ri.Printf(PRINT_ALL,"DXRT: %d surfaces with parallax height maps\n",numHeightSurfaces);
+	if (numPbrSurfaces)
+		ri.Printf(PRINT_ALL, "DXRT: %d surfaces with roughness, metallic, specular and AO maps\n", numPbrSurfaces);
+	id4WorldLoaded = true;
+	const std::string mapPath = actualName.substr(0, actualName.find_last_of('.')) + ".map";
+	void* map = nullptr;
+	const int mapSize = FS_ReadFile(mapPath.c_str(), &map);
+	if (mapSize > 0 && map) ReadId4Lights(static_cast<const char*>(map), mapSize);
+	if (map) FS_FreeFile(map);
+	ri.Printf(PRINT_ALL, "DXRT: id Tech 4 point lights: %d\n", (int)id4Lights.size());
 	r_invalidateDXRData = 1;
 }

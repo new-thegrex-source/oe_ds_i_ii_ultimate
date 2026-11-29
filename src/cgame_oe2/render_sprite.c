@@ -19,22 +19,62 @@ typedef struct {
 /* Source sprites and approximate light properties from the Remastered port.
  * RGB uses 0..255; power is 100ths of a multiplier. */
 static const RemasteredLightSource remasteredLightSources[] = {
-	{116,255,107,26,230,220,-20}, {130,255,102,26,240,220,0},
-	{136,255,133,48,240,200,24},  {149,255,77,15,150,160,0},
-	{150,255,158,77,210,160,18},  {181,255,173,94,150,120,14},
-	{234,255,102,26,240,220,0},
-	{14,89,166,255,150,120,0}, {15,64,255,89,150,120,0},
-	{16,255,46,26,150,120,0}, {224,64,140,255,170,130,0},
-	{230,255,191,51,150,130,0}, {235,153,51,255,180,130,0},
-	{238,64,140,255,170,130,0}, {220,255,46,26,140,110,0},
-	{221,64,255,89,140,110,0}, {222,89,166,255,150,120,0},
-	{223,255,89,20,170,160,0}, {225,64,77,255,110,80,0},
-	{227,255,64,13,170,150,0}, {242,255,166,33,130,100,0},
-	{243,36,77,255,130,100,0}, {245,51,255,64,130,100,0},
-	{252,140,166,255,170,140,0}
+#include "remastered_light_sources.inc"
 };
 
-static void Render_addRemasteredSpriteLight(const Sprite *sprite)
+/* Entity.info / Sprite.info bits seen here */
+#define SPRITE_HIDDEN      0x10000u
+#define SPRITE_WALL_TEX    0x40000u    /* sprite uses a wall texture (wallRemap) */
+#define SPRITE_FLIP        0x1000000u
+#define SPRITE_WALLALIGNED 0x780000u
+#define SPRITE_FRAME_MASK  0xf00u
+
+static int renderRayLights;
+
+/* The sprite's direction controls its artwork. Use the supporting map wall
+ * and room tiles to decide which side can actually receive the light. */
+static void Render_placeWallSconceLight(const Render *render, int *x, int *y, int dx, int dy, int clearance)
+{
+    int i, nearest = 3, side = 1;
+    for (i = 0; i < render->numLines; ++i) {
+        const Line *wall = &render->lines[i];
+        int delta, offset;
+        if (wall->flags & (8u | 0x40000u | LINE_OCCLUDER))
+            continue;
+        if (dx) {
+            if (wall->x1 != wall->x2 || (*y < wall->y1 && *y < wall->y2) ||
+                (*y > wall->y1 && *y > wall->y2))
+                continue;
+            delta = wall->x1 - *x;
+            offset = (wall->y1 - wall->y2) * dx;
+        } else {
+            if (wall->y1 != wall->y2 || (*x < wall->x1 && *x < wall->x2) ||
+                (*x > wall->x1 && *x > wall->x2))
+                continue;
+            delta = wall->y1 - *y;
+            offset = (wall->x2 - wall->x1) * dy;
+        }
+        if (!offset || Math_abs(delta) >= nearest)
+            continue;
+        nearest = Math_abs(delta);
+        side = offset > 0 ? 1 : -1;
+    }
+
+    if (nearest < 3) {
+        const int ax = (*x + dx * clearance) >> 6, ay = (*y + dy * clearance) >> 6;
+        const int bx = (*x - dx * clearance) >> 6, by = (*y - dy * clearance) >> 6;
+        const int blockedA = ax < 0 || ax >= 32 || ay < 0 || ay >= 32 ||
+            (render->mapFlags[ax + ay * 32] & 2);
+        const int blockedB = bx < 0 || bx >= 32 || by < 0 || by >= 32 ||
+            (render->mapFlags[bx + by * 32] & 2);
+        if (blockedA != blockedB)
+            side = blockedA ? -1 : 1;
+    }
+    *x += dx * side * clearance;
+    *y += dy * side * clearance;
+}
+
+static void Render_addRemasteredSpriteLight(const Render *render, const Sprite *sprite)
 {
 	uint32_t info;
 	int tile, i;
@@ -46,15 +86,53 @@ static void Render_addRemasteredSpriteLight(const Sprite *sprite)
 	tile = info & 255;
 	if (tile == 116 && (!sprite->ent || !(sprite->ent->info & 0x4000000u)))
 		return;
-	if ((tile == 150 || tile == 181) && (info & 0x80000000u) && ((info >> 8) & 15) >= 4)
+	if ((tile == 150 || tile == 181 ||
+	     (renderRayLights && sprite->ent && sprite->ent->def &&
+	      sprite->ent->def->eType == 7 /* ET_DECOR */ && sprite->ent->def->eSubType == 9)) &&
+	    (info & 0x80000000u) && ((info >> 8) & 15) >= 4)
 		return;
 	for (i = 0; i < (int)(sizeof(remasteredLightSources) / sizeof(remasteredLightSources[0])); ++i) {
 		const RemasteredLightSource *src = &remasteredLightSources[i];
 		if (src->tile == tile) {
-			Hw_addLight(sprite->x, sprite->y, sprite->z + src->height, src->radius,
+			int x = sprite->x, y = sprite->y;
+			int z = sprite->z + src->height;
+			if (renderRayLights) {
+                int dx = 0, dy = 0;
+                const int clearance = tile == 150 ? 12 : 8;
+                switch (info & SPRITE_WALLALIGNED) {
+                case 0x080000u: dy = 1; break;
+                case 0x100000u: dy = -1; break;
+                case 0x200000u: dx = 1; break;
+                case 0x400000u: dx = -1; break;
+                }
+                if (tile == 150) {
+                    z -= 13;
+                    if (dx || dy)
+                        Render_placeWallSconceLight(render, &x, &y, dx, dy, clearance);
+                } else {
+                    x += dx * clearance;
+                    y += dy * clearance;
+                }
+            }
+			Hw_addLight(x, y, z, src->radius,
 			            src->red, src->green, src->blue, src->power);
 			return;
 		}
+	}
+}
+
+void Render_prepareSpriteLights(const Render *render)
+{
+	char renderer[8], lighting[8];
+	int i;
+	trap_Cvar_VariableStringBuffer("r_dx12RTXActive", renderer, sizeof(renderer));
+	trap_Cvar_VariableStringBuffer("r_id4RayLighting", lighting, sizeof(lighting));
+	renderRayLights = renderer[0] == '1' && lighting[0] == '1';
+	if (renderRayLights) {
+		/* Off-screen fixtures still illuminate geometry in the DXR scene. */
+		for (i = 0; i < render->numSprites; ++i)
+			if (render->sprites[i].node)
+				Render_addRemasteredSpriteLight(render, &render->sprites[i]);
 	}
 }
 #include "oe_hw.h"
@@ -74,13 +152,6 @@ static void Render_addRemasteredSpriteLight(const Sprite *sprite)
 #define SPR_ITEM_SPARKLE   0xfe   /* sparkle over items (Entity.param & 1) */
 #define SPR_FLEE_MARK      0xff   /* monster goal 4 marker */
 #define SPR_OVERLAY_88     0xc1   /* drawn over sprite 0x88 */
-
-/* Entity.info / Sprite.info bits seen here */
-#define SPRITE_HIDDEN      0x10000u
-#define SPRITE_WALL_TEX    0x40000u    /* sprite uses a wall texture (wallRemap) */
-#define SPRITE_FLIP        0x1000000u
-#define SPRITE_WALLALIGNED 0x780000u
-#define SPRITE_FRAME_MASK  0xf00u
 
 static int jitter(int idx)
 {
@@ -195,7 +266,9 @@ void Render_drawSprite(Render *render, Sprite *sprite)
 
 	if (info & SPRITE_HIDDEN)
 		return;
-	Render_addRemasteredSpriteLight(sprite);
+	if (!renderRayLights)
+		Render_addRemasteredSpriteLight(render, sprite);
+
 
 	int tile = info & 0xff;                 /* sprite id */
 	int tileKey = tile;                     /* id used for special cases; wall textures are offset */

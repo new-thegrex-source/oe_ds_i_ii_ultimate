@@ -59,6 +59,24 @@
       <ModuleDefinitionFile>$(OeRoot)src\renderer_dx12_rtx\ref_trin.def</ModuleDefinitionFile>
     </Link>
   </ItemDefinitionGroup>
+  <PropertyGroup>
+    <NvidiaSdkRoot Condition="'$(NvidiaSdkRoot)'==''">$(OeRoot)..\OE-NVIDIA-SDK</NvidiaSdkRoot>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="Exists('$(NvidiaSdkRoot)\HBAOPlus\include\GFSDK_SSAO.h')">
+    <ClCompile>
+      <PreprocessorDefinitions>OE_HAS_HBAO_SDK;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(NvidiaSdkRoot)\HBAOPlus\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="Exists('$(NvidiaSdkRoot)\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib')">
+    <ClCompile>
+      <PreprocessorDefinitions>OE_HAS_NGX_SDK;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(NvidiaSdkRoot)\DLSS\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>$(NvidiaSdkRoot)\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib;crypt32.lib;wintrust.lib;version.lib;shlwapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\src\renderer_dx12_rtx\tr_init_dx12_rtx.cpp">
       <CompileAs>CompileAsCpp</CompileAs>
@@ -106,6 +124,7 @@
   <ItemGroup>
     <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_clear.cpp" />
     <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_composite.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_nvidia.cpp" />
     <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_main.cpp" />
     <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_raytrace_cleanup.cpp" />
     <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_raytrace_entities.cpp" />
@@ -130,6 +149,14 @@
     <MakeDir Directories="$(OeOutDir)base\shaders" />
     <Copy SourceFiles="@(DxrtShader)" DestinationFiles="@(DxrtShader->'$(OeOutDir)base\shaders\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(OeRoot)libs\dxc\dxcompiler.dll;$(OeRoot)libs\dxc\dxil.dll" DestinationFolder="$(OeOutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(NvidiaSdkRoot)\HBAOPlus\lib\GFSDK_SSAO_D3D12.win64.dll" DestinationFolder="$(OeOutDir)" SkipUnchangedFiles="true"
+          Condition="Exists('$(NvidiaSdkRoot)\HBAOPlus\lib\GFSDK_SSAO_D3D12.win64.dll')" />
+    <Copy SourceFiles="$(NvidiaSdkRoot)\DLSS\lib\Windows_x86_64\rel\nvngx_dlss.dll" DestinationFolder="$(OeOutDir)" SkipUnchangedFiles="true"
+          Condition="Exists('$(NvidiaSdkRoot)\DLSS\lib\Windows_x86_64\rel\nvngx_dlss.dll')" />
+    <Copy SourceFiles="$(NvidiaSdkRoot)\HBAOPlus\LICENSE.txt" DestinationFiles="$(OeOutDir)NVIDIA-HBAOPlus-LICENSE.txt" SkipUnchangedFiles="true"
+          Condition="Exists('$(NvidiaSdkRoot)\HBAOPlus\LICENSE.txt')" />
+    <Copy SourceFiles="$(NvidiaSdkRoot)\DLSS\LICENSE.txt" DestinationFiles="$(OeOutDir)NVIDIA-DLSS-LICENSE.txt" SkipUnchangedFiles="true"
+          Condition="Exists('$(NvidiaSdkRoot)\DLSS\LICENSE.txt')" />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

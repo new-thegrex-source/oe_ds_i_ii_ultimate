@@ -4,6 +4,7 @@
  */
  
 #define TINY_RENDERER_IMPLEMENTATION
+#include "dxrt_id4_proc.h"
 #include "dxrt_bridge.h"
 #include <SDL.h>
 #include <SDL_syswm.h>
@@ -79,7 +80,8 @@ static bool DXRT_EnsureWindow(int& width, int& height) {
 		}
 		s_sdlVideoOwned = true;
 	}
-	if (!s_sdlWindow) {
+	const bool createWindow = !s_sdlWindow;
+	if (createWindow) {
 		if (width <= 0) width = 1280;
 		if (height <= 0) height = 720;
 		Uint32 flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
@@ -92,11 +94,15 @@ static bool DXRT_EnsureWindow(int& width, int& height) {
 	}
 	{
 		cvar_t* fs = ri.Cvar_Get ? ri.Cvar_Get("r_fullscreen", "1", 0) : nullptr;
-		if (fs && fs->integer) SDL_SetWindowFullscreen(s_sdlWindow, SDL_WINDOW_FULLSCREEN_DESKTOP);
-		else SDL_SetWindowFullscreen(s_sdlWindow, 0);
+		const Uint32 fullscreen = fs && fs->integer ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0;
+		if ((SDL_GetWindowFlags(s_sdlWindow) & SDL_WINDOW_FULLSCREEN_DESKTOP) != fullscreen) {
+			SDL_SetWindowFullscreen(s_sdlWindow, fullscreen);
+		}
 	}
-	SDL_ShowWindow(s_sdlWindow);
-	SDL_RaiseWindow(s_sdlWindow);
+	if (createWindow) {
+		SDL_ShowWindow(s_sdlWindow);
+		SDL_RaiseWindow(s_sdlWindow);
+	}
 	SDL_SysWMinfo wmInfo;
 	SDL_VERSION(&wmInfo.version);
 	if (!SDL_GetWindowWMInfo(s_sdlWindow, &wmInfo) || wmInfo.subsystem != SDL_SYSWM_WINDOWS) {
@@ -191,10 +197,45 @@ static bool DXRT_CreateDeviceAndSwapChain(int width, int height) {
 	return true;
 }
 
+static void DXRT_FreeWorldModels() {
+	for (auto* mesh : dxrMeshList) delete mesh;
+	dxrMeshList.clear();
+	sceneVertexes.clear();
+	for (int h = tr.numModels - 1; h > 0; --h) {
+		model_t* model = tr.models[h];
+		if (!model) continue;
+		for (auto* lod : model->md3) {
+			if (lod) FS_FreeFile(lod);
+		}
+		free(model);
+		tr.models[h] = nullptr;
+	}
+	tr.numModels = 0;
+}
+
+extern "C" void DXRT_ReloadWorld(const char* name) {
+	/* Retire the previous world after the GPU has finished with its buffers.
+	 * The window, device, shader pipelines and UI registrations stay live. */
+	GL_WaitForPreviousFrame();
+	GL_ClearLights();
+	ResetNvidiaHistory();
+	DXRT_FreeWorldModels();
+	m_vertexBuffer.Reset();
+	GL_InitMegaTextures();
+	re.LoadWorld(name);
+}
+
 extern "C" {
 void GLimp_Init(void)           { ri.Printf(PRINT_ALL, "DXRT: GLimp_Init\n"); }
 void GLimp_Shutdown(void) {
-	if (renderer) { tr_destroy_renderer(renderer); renderer = nullptr; }
+	if (s_dxrtInited) GL_WaitForPreviousFrame();
+	ShutdownNvidiaPasses();
+	GL_ShutdownMegaTextures();
+	s_worldTextureAtlasInitialized = false;
+	DXRT_FreeWorldModels();
+    if (renderer) { tr_destroy_renderer(renderer); renderer = nullptr; }
+    for (auto& target : m_renderTargets) target.Reset();
+    m_swapChain.Reset();
 	s_dxrtInited = false;
 	if (m_fenceEvent) { CloseHandle(m_fenceEvent); m_fenceEvent = nullptr; }
 	if (s_sdlWindow) { SDL_DestroyWindow(s_sdlWindow); s_sdlWindow = nullptr; }
@@ -235,6 +276,7 @@ struct dxrtShaderMat_t {
 	int   imageIdx;   /* index in s_shaderImages, or -1 */
 	float alphaTest;  /* 0 = off, ~0.5 = GE128 */
 	int   blend;      /* 0 opaque, 1 cutout, 2 blend */
+	bool relief = false;
 	bool  clamp;      /* clampMap = true, map = false (wrap) */
 };
 
@@ -269,6 +311,103 @@ static qhandle_t DXRT_ShaderHandleForIndex(int idx);
 static float DXRT_ShaderAlphaTest(qhandle_t h);
 static bool DXRT_ShaderClamp(qhandle_t h);
 
+// Subtract the volume hidden by each static wall from a world sprite.
+using SpritePolygon = std::vector<polyVert_t>;
+struct SpritePlane {
+    float n[3], d;
+    float distance(const float* p) const { return DotProduct(n,p)+d; }
+};
+static std::vector<SpritePolygon> ClipSpriteWalls(SpritePolygon sprite,const float* eye) {
+    std::vector<SpritePolygon> pieces{sprite};
+    for (const auto& w:DXRT_Oe2Walls()) {
+        if (pieces.empty()) break;
+        const float length = std::hypot(w.dx, w.dy);
+        const auto wallDistance = [&](const float *point) {
+            return (w.dy*(point[0]-w.x) - w.dx*(point[1]-w.y)) / length;
+        };
+        if (length < 0.001f || std::fabs(wallDistance(eye)) < 0.01f)
+            continue;
+        // Wall-mounted sprite planes can sit slightly behind their support in BREW.
+        // Only the supporting plane is ignored; other walls still clip the sprite.
+        bool mountedOnWall = true;
+        for (const auto& vertex : sprite) {
+            if (std::fabs(wallDistance(vertex.xyz)) > 2.25f) {
+                mountedOnWall = false;
+                break;
+            }
+        }
+        if (mountedOnWall)
+            continue;
+        float corners[4][3]={{w.x,w.y,w.low},{w.x+w.dx,w.y+w.dy,w.low},
+                             {w.x+w.dx,w.y+w.dy,w.high},{w.x,w.y,w.high}};
+        float center[3]={w.x+w.dx/2,w.y+w.dy/2,(w.high+w.low)/2};
+        SpritePlane planes[5]={};
+        for (int i=0;i<4;++i) {
+            float a[3],b[3];
+            VectorSubtract(corners[i],eye,a); VectorSubtract(corners[(i+1)%4],eye,b);
+            CrossProduct(a,b,planes[i].n);
+            planes[i].d=-DotProduct(planes[i].n,eye);
+            if (planes[i].distance(center)<0) {
+                VectorNegate(planes[i].n,planes[i].n); planes[i].d=-planes[i].d;
+            }
+        }
+        float sign=(w.dy*(eye[0]-w.x)-w.dx*(eye[1]-w.y)>0)?-1.f:1.f;
+        planes[4].n[0]=sign*w.dy; planes[4].n[1]=-sign*w.dx;
+        planes[4].d=-DotProduct(planes[4].n,center)-0.25f*sqrtf(w.dx*w.dx+w.dy*w.dy);
+        std::vector<SpritePolygon> visible;
+        for (auto& poly:pieces) {
+            bool outside=false;
+            for (const auto& plane:planes) {
+                bool any=false;
+                for (const auto& v:poly) if (plane.distance(v.xyz)>0) { any=true; break; }
+                if (!any) {outside=true;break;}
+            }
+            if (outside) {visible.push_back(std::move(poly));continue;}
+            for (const auto& plane:planes) {
+                SpritePolygon inside,out;
+                for (size_t i=0;i<poly.size();++i) {
+                    const auto& a=poly[i]; const auto& b=poly[(i+1)%poly.size()];
+                    float da=plane.distance(a.xyz),db=plane.distance(b.xyz);
+                    (da>0?inside:out).push_back(a);
+                    if ((da>0)!=(db>0)) {
+                        float f=da/(da-db); polyVert_t v={};
+                        for(int k=0;k<3;++k)v.xyz[k]=a.xyz[k]+f*(b.xyz[k]-a.xyz[k]);
+                        for(int k=0;k<2;++k)v.st[k]=a.st[k]+f*(b.st[k]-a.st[k]);
+                        for(int k=0;k<4;++k)v.modulate[k]=byte(a.modulate[k]+f*(b.modulate[k]-a.modulate[k]));
+                        inside.push_back(v);out.push_back(v);
+                    }
+                }
+                if(out.size()>=3)visible.push_back(std::move(out));
+                poly=std::move(inside);
+                if(poly.size()<3)break;
+            }
+        }
+        pieces.swap(visible);
+    }
+    return pieces;
+}
+
+// Approximate world occlusion for the rasterized OE2 sprites with the same
+// wall spans used to clip their silhouettes.
+static bool SpriteLightBlocked(const vec3_t point, const vec3_t light)
+{
+    vec3_t delta;
+    VectorSubtract(light, point, delta);
+    const float distance = VectorLength(delta);
+    for (const auto& wall : DXRT_Oe2Walls()) {
+        const float denominator = delta[0]*wall.dy - delta[1]*wall.dx;
+        if (std::fabs(denominator) < 1e-4f) continue;
+        const float x = wall.x-point[0], y = wall.y-point[1];
+        const float hit = (x*wall.dy-y*wall.dx)/denominator;
+        if (hit*distance <= 2.25f || hit >= 1.0f) continue;
+        const float along = (x*delta[1]-y*delta[0])/denominator;
+        const float z = point[2]+hit*delta[2];
+        if (along >= 0 && along <= 1 && z > wall.low && z < wall.high)
+            return true;
+    }
+    return false;
+}
+
 static void DXRT_DrawScenePolys(const refdef_t* fd)
 {
 	if (!fd || s_scenePolys.empty()) return;
@@ -285,8 +424,8 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
 	float ycenter = fd->y + fd->height * 0.5f;
 	const float NEAR_Z = 0.5f;
 
-	struct VV { float tx, ty, tz, s, t, r, g, b; };
-	struct DrawItem { float depth; tr_texture* tex; float alphaTest; bool clamp; std::vector<float> tris; };
+	struct VV { float tx, ty, tz, s, t, r, g, b, opacity; };
+	struct DrawItem { float depth; tr_texture* tex; float alphaTest; bool clamp, additive, relief; float lightUV[2], viewUV[2]; std::vector<float> tris; };
 	std::vector<DrawItem> items;
 	{ size_t est=0; for(size_t pi=0;pi<s_scenePolys.size();pi++) est+=s_scenePolys[pi].numPolys; items.reserve(est); }
 
@@ -301,7 +440,7 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
 			bool aIn = da >= 0.0f, bIn = db >= 0.0f;
 			auto lerp = [&](const VV& A, const VV& B, float t) -> VV {
 				VV o; o.tx=A.tx+t*(B.tx-A.tx); o.ty=A.ty+t*(B.ty-A.ty); o.tz=A.tz+t*(B.tz-A.tz);
-				o.s=A.s+t*(B.s-A.s); o.t=A.t+t*(B.t-A.t); o.r=A.r+t*(B.r-A.r); o.g=A.g+t*(B.g-A.g); o.b=A.b+t*(B.b-A.b); return o;
+				o.s=A.s+t*(B.s-A.s); o.t=A.t+t*(B.t-A.t); o.r=A.r+t*(B.r-A.r); o.g=A.g+t*(B.g-A.g); o.b=A.b+t*(B.b-A.b); o.opacity=A.opacity+t*(B.opacity-A.opacity); return o;
 			};
 			if (aIn && bIn) { if (nOut < 24) vout[nOut++] = b; }
 			else if (aIn && !bIn) { float den = da-db; if (nOut < 24) vout[nOut++] = lerp(a,b,(fabsf(den)>1e-6f)?da/den:0.0f); }
@@ -314,14 +453,56 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
 	struct ZeroBatch { int h; int n; }; ZeroBatch zbs[8]; int nzb=0;
 	struct BlackBatch { int h; int blk; int tot; const char* nm; }; BlackBatch bbs[12]; int nbb=0;
 
-	for (size_t pi = 0; pi < s_scenePolys.size(); pi++) {
-		const dxrtPoly_t& p = s_scenePolys[pi];
+	const bool oe2Lighting = DXRT_IdTech4LightingActive() && (fd->rdflags & RDF_OE2_LIVE_LIGHTS);
+    const float spriteAmbient = oe2Lighting && ri.Cvar_Get("r_oeDarkMode","0",CVAR_ARCHIVE)->integer
+        ? 0.004f : 0.10f;
+    std::vector<const dxrtSceneLight_t*> nearbyLights;
+    for (size_t pi = 0; pi < s_scenePolys.size(); pi++) {
+        const dxrtPoly_t& source = s_scenePolys[pi];
+        dxrtPoly_t clipped;
+        const bool clipWalls = DXRT_IdTech4LightingActive() && !DXRT_Oe2Walls().empty();
+        if (clipWalls) {
+            clipped.hShader=source.hShader; clipped.numVerts=3;
+            for (size_t j=0;j+source.numVerts<=source.verts.size();j+=source.numVerts) {
+                auto start=source.verts.begin()+j;
+                for (const auto& piece:ClipSpriteWalls(SpritePolygon(start,start+source.numVerts),fd->vieworg))
+                    for (size_t k=1;k+1<piece.size();++k)
+                        clipped.verts.insert(clipped.verts.end(),{piece[0],piece[k],piece[k+1]});
+            }
+            clipped.numPolys=int(clipped.verts.size()/3);
+        }
+        const dxrtPoly_t& p=clipWalls?clipped:source;
 		if (p.numVerts < 3 || p.numPolys < 1) continue;
 		tr_texture* tex = DXRT_ResolveTexture(p.hShader);
 		if (!tex) tex = DXRT_WhiteTexture();
 		if (!tex) continue;
 		float batchAlphaTest = DXRT_ShaderAlphaTest(p.hShader);
 		bool batchClamp = DXRT_ShaderClamp(p.hShader);
+        const int matIndex = int(p.hShader) - DXRT_TEXTSHADER_HANDLE_BASE;
+        const bool hasMaterial = matIndex >= 0 && matIndex < (int)s_shaderMats.size();
+        const bool additive = hasMaterial && s_shaderMats[matIndex].blend == 3;
+        const bool litSprite = oe2Lighting && hasMaterial && s_shaderMats[matIndex].blend == 0 && batchAlphaTest > 0;
+        vec3_t normal = {};
+        nearbyLights.clear();
+        if (litSprite && source.verts.size() >= 3) {
+            const auto& first = source.verts[0];
+            vec3_t center = {}, edge1, edge2, eye;
+            for (int k=0; k<source.numVerts; ++k)
+                VectorAdd(center, source.verts[k].xyz, center);
+            VectorScale(center, 1.0f / source.numVerts, center);
+            VectorSubtract(source.verts[1].xyz, first.xyz, edge1);
+            VectorSubtract(source.verts[2].xyz, first.xyz, edge2);
+            CrossProduct(edge1, edge2, normal);
+            VectorNormalize(normal);
+            VectorSubtract(fd->vieworg, center, eye);
+            if (DotProduct(eye, normal) < 0) VectorNegate(normal, normal);
+            float extent = 0;
+            for (int k=0; k<source.numVerts; ++k)
+                extent = std::fmax(extent, Distance(center, source.verts[k].xyz));
+            for (const auto& light : s_sceneLights)
+                if (Distance(light.origin, center) < light.intensity + extent)
+                    nearbyLights.push_back(&light);
+        }
 
 		int totalVerts = p.numVerts * p.numPolys;
 		if (totalVerts > (int)p.verts.size()) totalVerts = (int)p.verts.size();
@@ -339,8 +520,28 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
 				in[inN].tx = local[0]*fd->viewaxis[0][0] + local[1]*fd->viewaxis[0][1] + local[2]*fd->viewaxis[0][2];
 				in[inN].ty = local[0]*fd->viewaxis[1][0] + local[1]*fd->viewaxis[1][1] + local[2]*fd->viewaxis[1][2];
 				in[inN].tz = local[0]*fd->viewaxis[2][0] + local[1]*fd->viewaxis[2][1] + local[2]*fd->viewaxis[2][2];
-				in[inN].s = v.st[0]; in[inN].t = v.st[1];
-				in[inN].r = v.modulate[0] / 255.0f; in[inN].g = v.modulate[1] / 255.0f; in[inN].b = v.modulate[2] / 255.0f;
+				in[inN].opacity = v.modulate[3] / 255.0f;
+                in[inN].s = v.st[0]; in[inN].t = v.st[1];
+				float rgb[3] = {v.modulate[0]/255.0f, v.modulate[1]/255.0f, v.modulate[2]/255.0f};
+                if (litSprite) {
+                    float energy[3] = {spriteAmbient,spriteAmbient,spriteAmbient};
+                    for (const auto* light : nearbyLights) {
+                        vec3_t direction;
+                        VectorSubtract(light->origin,v.xyz,direction);
+                        const float distance = VectorNormalize(direction);
+                        const float range = distance/light->intensity;
+                        if (range >= 1 || SpriteLightBlocked(v.xyz, light->origin)) continue;
+                        const float range2 = range*range;
+                        const float cutoff = 1-range2*range2;
+                        const float facing = std::fmax(0.0f, DotProduct(direction,normal));
+                        const float strength = 1024*cutoff*cutoff*(0.24f+0.76f*facing)/(distance*distance+256);
+                        for (int channel=0; channel<3; ++channel)
+                            energy[channel] += light->color[channel]*strength;
+                    }
+                    for (int channel=0; channel<3; ++channel)
+                        rgb[channel] = rgb[channel] * std::fmin(energy[channel], 8.0f);
+                }
+                in[inN].r = rgb[0]; in[inN].g = rgb[1]; in[inN].b = rgb[2];
 				if (v.modulate[0]==0 && v.modulate[1]==0 && v.modulate[2]==0) { modBlack++; batchModBlk++; }
 				if (v.modulate[3] < 8) modAlpha0++;
 				batchVerts++;
@@ -363,16 +564,59 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
 
 			DrawItem di;
 			di.tex = tex;
-			di.alphaTest = batchAlphaTest;
+			// Preset alpha above one selects linear lighting in the UI shader while
+            // retaining the original alpha-test cutoff.
+            di.alphaTest = batchAlphaTest + (litSprite ? 1.0f : 0.0f);
 			di.clamp = batchClamp;
+            di.relief = hasMaterial && s_shaderMats[matIndex].relief;
+            di.lightUV[0] = di.lightUV[1] = di.viewUV[0] = di.viewUV[1] = 0;
+            if (di.relief && source.numVerts == 4) {
+                // Evaluate incident light in the uncut quad's texture axes.
+                const polyVert_t *q = source.verts.data();
+                vec3_t center, tangent, bitangent;
+                VectorAdd(q[0].xyz, q[2].xyz, center);
+                VectorScale(center, 0.5f, center);
+                VectorSubtract(q[1].xyz, q[0].xyz, tangent);
+                VectorSubtract(q[3].xyz, q[0].xyz, bitangent);
+                const float width = VectorNormalize(tangent);
+                const float height = VectorNormalize(bitangent);
+                if (width > 0.01f && height > 0.01f) {
+                    vec3_t eye, surfaceNormal;
+                    VectorSubtract(fd->vieworg, center, eye);
+                    VectorNormalize(eye);
+                    CrossProduct(tangent, bitangent, surfaceNormal);
+                    const float incidence = std::fabs(DotProduct(eye, surfaceNormal));
+                    const float reliefDepth = 3.0f * std::fmin(1.0f, incidence / 0.14f);
+                    const float depthScale = reliefDepth / std::fmax(0.22f, incidence);
+                    di.viewUV[0] = std::clamp(-DotProduct(eye,tangent) * depthScale *
+                        (q[1].st[0]-q[0].st[0])/width, -0.075f, 0.075f);
+                    di.viewUV[1] = std::clamp(-DotProduct(eye,bitangent) * depthScale *
+                        (q[3].st[1]-q[0].st[1])/height, -0.075f, 0.075f);
+                }
+                float weight = 1.0f;
+                for (const auto& light : s_sceneLights) {
+                    vec3_t direction;
+                    VectorSubtract(light.origin, center, direction);
+                    float distance = VectorNormalize(direction);
+                    if (distance >= light.intensity || (oe2Lighting && SpriteLightBlocked(center, light.origin))) continue;
+                    float w = 1.0f - distance / light.intensity;
+                    w *= w * (light.color[0]+light.color[1]+light.color[2])/3.0f;
+                    di.lightUV[0] += w * DotProduct(direction,tangent);
+                    di.lightUV[1] += w * DotProduct(direction,bitangent);
+                    weight += w;
+                }
+                di.lightUV[0] *= (q[1].st[0] >= q[0].st[0] ? 1.f : -1.f) / weight;
+                di.lightUV[1] *= (q[3].st[1] >= q[0].st[1] ? 1.f : -1.f) / weight;
+            }
+            di.additive = additive;
 			{
 				float cd = 0.0f; for (int ci = 0; ci < n1; ci++) cd += buf1[ci].tx;
 				di.depth = cd / (float)n1;
 			}
-			di.tris.reserve((n1 - 2) * 24);
+			di.tris.reserve((n1 - 2) * 27);
 			for (int i = 1; i + 1 < n1; i++) {
 				int idx[3] = { 0, i, i+1 };
-				bool bad = false; float tbuf[24];
+				bool bad = false; float tbuf[27];
 				for (int k = 0; k < 3; k++) {
 					const VV& v = buf1[idx[k]];
 					float invTx = (v.tx > 1e-4f) ? 1.0f / v.tx : 0.0f;
@@ -380,9 +624,9 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
 					float sy = ycenter - v.tz * yscale * invTx;
 					if (sx < -lim || sx > lim || sy < -lim || sy > lim) { bad = true; break; }
 					/* [x,y,w,s,t,r,g,b] - w=view depth for perspective-correct interpolation */
-					tbuf[k*8+0]=sx; tbuf[k*8+1]=sy; tbuf[k*8+2]=v.tx; tbuf[k*8+3]=v.s; tbuf[k*8+4]=v.t; tbuf[k*8+5]=v.r; tbuf[k*8+6]=v.g; tbuf[k*8+7]=v.b;
+					tbuf[k*9+0]=sx; tbuf[k*9+1]=sy; tbuf[k*9+2]=v.tx; tbuf[k*9+3]=v.s; tbuf[k*9+4]=v.t; tbuf[k*9+5]=v.r; tbuf[k*9+6]=v.g; tbuf[k*9+7]=v.b; tbuf[k*9+8]=v.opacity;
 				}
-				if (!bad) di.tris.insert(di.tris.end(), tbuf, tbuf+24);
+				if (!bad) di.tris.insert(di.tris.end(), tbuf, tbuf+27);
 				else guardBad++;
 			}
 			if (!di.tris.empty()) { items.push_back(std::move(di)); emittedSub++; batchEmitted++; }
@@ -408,7 +652,7 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
 	merged.reserve(items.size());
 	for (size_t i = 0; i < items.size(); i++) {
 		if (items[i].tris.empty()) continue;
-		if (!merged.empty() && merged.back().tex == items[i].tex && fabsf(merged.back().alphaTest - items[i].alphaTest) < 0.01f && merged.back().clamp == items[i].clamp) {
+		if (!merged.empty() && merged.back().viewUV[0] == items[i].viewUV[0] && merged.back().viewUV[1] == items[i].viewUV[1] && merged.back().lightUV[0] == items[i].lightUV[0] && merged.back().lightUV[1] == items[i].lightUV[1] && merged.back().tex == items[i].tex && fabsf(merged.back().alphaTest - items[i].alphaTest) < 0.01f && merged.back().clamp == items[i].clamp && merged.back().additive == items[i].additive) {
 			merged.back().tris.insert(merged.back().tris.end(), items[i].tris.begin(), items[i].tris.end());
 		} else {
 			merged.push_back(std::move(items[i]));
@@ -416,7 +660,7 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
 	}
 	int addedTris=0, addedCalls=0;
 	for (size_t i = 0; i < merged.size(); i++) {
-		if (!merged[i].tris.empty()) { GL_AddUITriangles((int)(merged[i].tris.size()/8), merged[i].tris.data(), merged[i].tex, merged[i].alphaTest, merged[i].clamp); addedTris+=(int)(merged[i].tris.size()/24); addedCalls++; }
+		if (!merged[i].tris.empty()) { GL_AddUITriangles((int)(merged[i].tris.size()/9), merged[i].tris.data(), merged[i].tex, merged[i].alphaTest, merged[i].clamp, merged[i].additive, merged[i].relief ? merged[i].lightUV : nullptr, merged[i].viewUV, oe2Lighting); addedTris+=(int)(merged[i].tris.size()/27); addedCalls++; }
 	}
 	static int _dd=0; if(++_dd<=6) {
 		int resFail=0, resWhite=0;
@@ -712,6 +956,32 @@ void DXRT_RegisterWorldTexture(const char* logicalName, const char* imageName)
 	ri.Free(pixels);
 }
 
+bool DXRT_RegisterWorldMaterialMaps(const char* logicalName, const char* const paths[4], float tile[4])
+{
+	int width = 0, height = 0;
+	std::vector<byte> packed;
+	// Linear data in atlas RGBA order: roughness, metallic, specular, AO.
+	for (int channel = 0; channel < 4; ++channel) {
+		int w = 0, h = 0;
+		byte* pixels = DXRT_LoadImageFile(paths[channel], &w, &h);
+		if (!pixels) return false;
+		if (channel == 0) {
+			width = w;
+			height = h;
+			packed.resize(size_t(width) * height * 4);
+		}
+		const bool matches = w == width && h == height;
+		if (matches)
+			for (size_t p = 0; p < packed.size(); p += 4)
+				packed[p + channel] = pixels[p];
+		ri.Free(pixels);
+		if (!matches) return false;
+	}
+	GL_RegisterTexture(logicalName, width, height, packed.data());
+	GL_FindMegaTile(logicalName, tile[0], tile[1], tile[2], tile[3]);
+	return tile[0] >= 0 && tile[1] >= 0 && tile[2] > 0 && tile[3] > 0;
+}
+
 static int DXRT_FindShaderImage(const char* name)
 {
 	if (!name) return -1;
@@ -809,12 +1079,15 @@ static qhandle_t DXRT_RegisterShaderText(const char* name, const char* text)
 			}
 		}
 		dxrtShaderMat_t mat;
+		mat.relief = imgIdx >= 0 && strstr(name, "/relief/") != nullptr &&
+            s_shaderImages[imgIdx].name.find("/relief") != std::string::npos;
 		mat.imageIdx = imgIdx;
 		mat.blend = 0;
 		mat.alphaTest = 0.0f;
 		mat.clamp = (text && DXRT_StrContainsI(text, "clampMap")) ? true : false;
 		if (text && DXRT_StrContainsI(text, "alphaFunc")) mat.alphaTest = 128.0f/255.0f; /* GE128 */
 		if (text && DXRT_StrContainsI(text, "blendFunc")) mat.blend = 2;
+        if (text && DXRT_StrContainsI(text,"blendFunc GL_SRC_ALPHA GL_ONE ") ) mat.blend = 3;
 		s_shaderMats.push_back(mat);
 		return (qhandle_t)(DXRT_TEXTSHADER_HANDLE_BASE + (int)s_shaderMats.size() - 1);
 	}
@@ -942,7 +1215,7 @@ static void DXRT_EnsureRaytracingInit(void)
 	GL_InitRaytracing(glConfig.vidWidth, glConfig.vidHeight);
 	GL_InitClearPass(lightTexture);
 	GL_InitUI();
-	GL_InitCompositePass(albedoTexture, lightTexture, compositeStagingTexture, compositeTexture, uiTexture);
+	GL_InitCompositePass(albedoTexture, lightTexture, compositeStagingTexture, compositeTexture, uiTexture, aoTexture, dlssTexture);
 
 	/* albedo/light are created in an SRV state by tinydx; GL_Render and
 	 * GL_BeginUIFrame expect COPY_SOURCE on entry. */
@@ -988,11 +1261,18 @@ refexport_t* GetRefAPI(int apiVersion, refimport_t* rimp) {
 		int w = cfg->vidWidth, h = cfg->vidHeight;
 		if (w <= 0) w = glConfig.vidWidth;
 		if (h <= 0) h = glConfig.vidHeight;
+        const int configuredWidth = ri.Cvar_Get("r_width","0",CVAR_ARCHIVE)->integer;
+        const int configuredHeight = ri.Cvar_Get("r_height","0",CVAR_ARCHIVE)->integer;
+        if (configuredWidth > 0 && configuredHeight > 0) {
+            w = configuredWidth;
+            h = configuredHeight;
+        }
 		if (w <= 0) w = 1280;
 		if (h <= 0) h = 720;
 		if (!DXRT_EnsureWindow(w, h)) {
 			ri.Error(ERR_FATAL, "DXRT: failed to create the render window (SDL): %s", SDL_GetError());
 		}
+        SDL_GetWindowSize(s_sdlWindow, &w, &h);
 		glConfig.vidWidth = w;
 		glConfig.vidHeight = h;
 		if (!DXRT_CreateDeviceAndSwapChain(w, h)) {
@@ -1007,6 +1287,7 @@ refexport_t* GetRefAPI(int apiVersion, refimport_t* rimp) {
 	};
 	re.RegisterModel = [](const char* name) -> qhandle_t {
 		if (!name || !name[0]) return 0;
+		const char* ext = strrchr(name, '.');
 		if (tr.numModels < 1) tr.numModels = 1; /* slot 0 reserved */
 		for (int h = 1; h < tr.numModels && h < MAX_MOD_KNOWN; h++) {
 			model_t* m = tr.models[h];
@@ -1024,7 +1305,6 @@ refexport_t* GetRefAPI(int apiVersion, refimport_t* rimp) {
 		mod->type = MOD_BAD;
 		/* Minimal MD3 -> DXR mesh/BLAS (frame 0). BSP/world/submodels still TODO. */
 		{
-			const char* ext = strrchr(name, '.');
 			bool tryMd3 = (ext && (!Q_stricmp(ext, ".md3")));
 			char tryName[MAX_QPATH];
 			strncpy(tryName, name, sizeof(tryName)-1); tryName[sizeof(tryName)-1]=0;
@@ -1048,7 +1328,7 @@ refexport_t* GetRefAPI(int apiVersion, refimport_t* rimp) {
 					}
 				}
 				if (isMd3 && md3->version == MD3_VERSION) {
-					mod->type = (modtype_t)MOD_MESH;
+                    mod->type = (modtype_t)MOD_MESH;
 					mod->md3[0] = md3; /* keep buffer alive */
 					mod->numLods = 1;
 					mod->dataSize = len;
@@ -1066,11 +1346,12 @@ refexport_t* GetRefAPI(int apiVersion, refimport_t* rimp) {
 			}
 		}
 		if (mod->type == MOD_BAD) {
-			/* Keep handle valid for callers; TLAS guards skip MOD_BAD/null dxrMesh. */
+            /* Keep handle valid for callers; TLAS guards skip MOD_BAD/null dxrMesh. */
 			ri.Printf(PRINT_DEVELOPER, "DXRT: RegisterModel '%s' -> hModel %d (no DXR mesh/BLAS)\n", name, tr.numModels);
 		}
 		tr.models[tr.numModels] = mod;
-		return (qhandle_t)tr.numModels++;
+		const qhandle_t handle = (qhandle_t)tr.numModels++;
+		return mod->type == MOD_BAD && ext && !Q_stricmp(ext, ".md3") ? 0 : handle;
 	};
 	re.RegisterSkin = [](const char*) -> qhandle_t { return 0; };
 	re.RegisterShader = [](const char* name) -> qhandle_t {
@@ -1154,6 +1435,7 @@ refexport_t* GetRefAPI(int apiVersion, refimport_t* rimp) {
 		memcpy(tr.dxr_refdef.areamask, fd->areamask, sizeof(tr.dxr_refdef.areamask));
 		tr.dxr_refdef.floatTime = fd->time * 0.001f;
 		tr.dxr_refdef.entities = tr.dxr_entities;
+		DXRT_SubmitIdTech4Lights();
 		/* The DXR light list is rebuilt from the static map lights on every
 		 * frame. Append this frame's engine lights before GL_Render builds it. */
 		for (size_t i = 0; i < s_sceneLights.size(); ++i) {
@@ -1174,8 +1456,8 @@ refexport_t* GetRefAPI(int apiVersion, refimport_t* rimp) {
 		g_clHwOnlyFrame = clHwOnly;
 		if (!clHwOnly) {
 			if (r_invalidateDXRData) {
-				GL_FinishVertexBufferAllocation(); /* builds vertex buffer + BLAS on open cmd list */
-				GL_CreateTopLevelAccelerationStructs(true);
+				extern void GL_FinishDXRLoading();
+				GL_FinishDXRLoading();
 				r_invalidateDXRData = 0;
 			}
 			/* GL_Render does TLAS+camera+SBT setup and DispatchRays on the open command list */

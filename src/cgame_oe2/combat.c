@@ -7,6 +7,7 @@
  * orcsandelves2.mod (see the MOD_* offsets below).
  */
 #include "game.h"
+#include "oe_vm.h"
 
 /* ---- data inside orcsandelves2.mod ---- */
 #define MOD_ARMOR_TABLE        0x45dccu /* 5 x {s16 deflect, s16 durability} */
@@ -381,7 +382,19 @@ int CombatEntity_calcHit(CombatEntity *atk, CombatEntity *def, int *res)
 	int roll = Random_nextInt(&g_app->random) & 0xff;
 	int autoHit = (res[0] & 0x800) && !(atk->type == -1 && player->statusEffects[12].turns > 0) &&
 	              tileDist <= 1;
-	if (!autoHit && res[5] < roll && atk->weapon != 0x22) {
+	if (atk->type == -1 && atk->weapon != 0x22) {
+        char lantern[8], dark[8], renderer[8], ray[8];
+        trap_Cvar_VariableStringBuffer("oe_lantern", lantern, sizeof(lantern));
+        trap_Cvar_VariableStringBuffer("r_oeDarkMode", dark, sizeof(dark));
+        trap_Cvar_VariableStringBuffer("r_dx12RTXActive", renderer, sizeof(renderer));
+        trap_Cvar_VariableStringBuffer("r_id4RayLighting", ray, sizeof(ray));
+        if (lantern[0] == '1' && dark[0] == '1' && ray[0] == '1' && renderer[0] == '1') {
+            int chance = autoHit || res[5] >= 255 ? 256 : res[5] + 1;
+            res[5] = chance * 85 / 100 - 1;
+            autoHit = 0;
+        }
+    }
+    if (!autoHit && res[5] < roll && atk->weapon != 0x22) {
 		if (tileDist == 1)
 			player->critCounter++;
 		return res[0];

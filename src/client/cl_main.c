@@ -16,6 +16,7 @@ version.
 // only shows the phone screen it produces.
 
 #include "client.h"
+#include "../oe/oe_local.h"
 #include <SDL.h>
 #include <SDL_loadso.h>
 #ifdef _WIN32
@@ -116,9 +117,24 @@ static void CL_NoAVIFrame( const byte *buffer, int size ) { (void)buffer; (void)
 static void *s_rendererDll;
 typedef refexport_t *(*GetRefAPI_fn)( int, refimport_t * );
 
+qboolean CL_ReloadRendererWorld( const char *name ) {
+	typedef void (*ReloadWorld_fn)( const char * );
+	ReloadWorld_fn reloadWorld;
+	if ( !s_rendererDll || !Cvar_VariableIntegerValue( "r_dx12RTXActive" ) ) {
+		return qfalse;
+	}
+	reloadWorld = (ReloadWorld_fn)SDL_LoadFunction( s_rendererDll, "DXRT_ReloadWorld" );
+	if ( !reloadWorld ) {
+		return qfalse;
+	}
+	reloadWorld( name );
+	return qtrue;
+}
+
 void CL_InitRef( void ) {
 	refimport_t	ri;
 	refexport_t	*ret = NULL;
+	cvar_t *rendererChoice = Cvar_Get( "r_renderer", "opengl", CVAR_ARCHIVE | CVAR_LATCH );
 
 	Com_Printf( "----- Initializing Renderer ----\n" );
 
@@ -159,7 +175,7 @@ void CL_InitRef( void ) {
 	/* A third-party renderer is opt-in. If it fails to load, keep the game usable via GL. */
 #ifdef _WIN32
 	{
-		const char *renderer = Cvar_VariableString( "r_renderer" );
+		const char *renderer = rendererChoice->string;
 		if ( renderer[0] && Q_stricmp( renderer, "opengl" ) != 0 ) {
 			char path[MAX_OSPATH];
 			Com_sprintf( path, sizeof(path), "%sx86_64.dll", renderer );
@@ -181,7 +197,7 @@ void CL_InitRef( void ) {
 	}
 #endif
 	if ( !ret ) {
-		const char *selected = Cvar_VariableString( "r_renderer" );
+		const char *selected = rendererChoice->string;
 		if ( selected[0] && Q_stricmp( selected, "opengl" ) != 0 ) {
 			Cvar_Set( "r_oeRTXrenderer", "0" );
 			Cvar_Set( "r_renderer", "opengl" );
@@ -196,6 +212,8 @@ void CL_InitRef( void ) {
 	}
 
 	re = *ret;
+	Cvar_Set( "r_dx12RTXActive", s_rendererDll &&
+	          !Q_stricmp( rendererChoice->string, "renderer_dx12_RTX" ) ? "1" : "0" );
 }
 
 /*
@@ -254,12 +272,18 @@ Restart the video subsystem (r_mode, r_fullscreen, ... changed)
 void CL_Vid_Restart_f( void ) {
 	// the menus register their pictures with the renderer: they start again with it
 	qboolean ui = CL_UIRunning();
+	int wasRTX = Cvar_VariableIntegerValue( "r_dx12RTXActive" );
 	CL_UIStop();
 	CL_HwVidRestart();
 	IN_Shutdown();
 	CL_ShutdownRef();
 	CL_InitRef();
+	if ( wasRTX != Cvar_VariableIntegerValue( "r_dx12RTXActive" ) ) {
+		Cvar_Set( "oe_lantern", "0" );
+		OE_FilesChanged();
+	}
 	CL_StartHunkUsers( qtrue );
+	OE_VidRestart();
 	if ( ui ) {
 		CL_UIStart();
 	}
@@ -390,6 +414,7 @@ void CL_Init( void ) {
 	Cvar_Get( "r_swapInterval", "0", CVAR_ARCHIVE );	// a vsync wait must not delay the game's timer
 	Cvar_Get( "r_fullscreen", "1", CVAR_ARCHIVE | CVAR_LATCH );
 	Cvar_Get( "r_renderer", "opengl", CVAR_ARCHIVE | CVAR_LATCH );
+	Cvar_Get( "r_dx12RTXActive", "0", CVAR_ROM );
 	Cvar_Get( "r_oeRTXrenderer", "0", CVAR_ARCHIVE );
 	{
 		// configs saved before: the 704x880 phone window was the default then

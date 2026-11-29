@@ -5,6 +5,9 @@
 
 #include "Z_Zone.h"
 #include "DoomRPG.h"
+#ifdef OE_ENGINE_PORT
+extern int DoomPort_GetGameStyle(void);
+#endif
 #include "DoomCanvas.h"
 #include "Render.h"
 #include "Menu.h"
@@ -497,6 +500,9 @@ int DoomRPG_Init(void) // 0x3141C
 	doomRpg->upTimeMs = 0;
 	doomRpg->graphSetCliping = false;
 	doomRpg->enhancedStyle = false;
+#ifdef OE_ENGINE_PORT
+	doomRpg->enhancedStyle = DoomPort_GetGameStyle() != 0;
+#endif
 	doomRpg->closeApplet = false;
 
 	// Port: set default Binds

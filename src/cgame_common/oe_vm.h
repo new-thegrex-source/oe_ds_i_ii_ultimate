@@ -79,8 +79,9 @@ int trap_RpgLeaf(const unsigned char *leaf, int size, const oeRpgTile_t *tiles,
 
 /* the port's rows in the games' Options menus (oe_options.c) */
 int Options_count(void);
-void Options_row(int i, char *label, char *value);	/* label 24 bytes, value 14 */
-int Options_select(int i);							/* 1: show the rows again */
+void Options_row(int i, char *label, char *value);	/* OE2 label 32 bytes, value 16 */
+void Options_videoPage(int active);
+int Options_select(int i);							/* 1: refresh value, 2: video page, 3: rebuild rows */
 int Options_softkeyBar(void);						/* oe_softkeyBar: the bottom soft-key bar is drawn */
 
 /* printf to the engine console */

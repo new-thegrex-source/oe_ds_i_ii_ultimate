@@ -83,7 +83,9 @@ typedef enum {
 	/* () a console command the engine did not know; arguments through
 	 * trap_Argc/trap_Argv -> 1 if the game handled it. Used for developer and
 	 * QA commands (god, noclip, tp, ...) and the OE_PIPE test protocol. */
-	OE_GAME_CONSOLE_COMMAND
+	OE_GAME_CONSOLE_COMMAND,
+	/* (useTinyGL) renderer/video restart: update the RPG viewport backend in place. */
+	OE_GAME_VIDEO_RESTART
 } oeGameExport_t;
 
 typedef enum {
@@ -218,6 +220,7 @@ typedef struct {
 	int		forward;		/* -256..256 */
 	int		side;			/* -256..256, positive to the right */
 	int		yaw;			/* turned since the last call, 1/64 angle units (1024 per turn), positive to the left */
+	int		pitch;			/* free-look pitch, 1024 angle units per turn; positive looks down */
 	int		speed;			/* world units per second */
 	int		turnMs;			/* OE_MOVE_TIMER: the time a turn takes */
 } oeFreeMove_t;
@@ -273,10 +276,16 @@ typedef enum {
 	OE_HWB_MULTIPLY		/* multiplies what is behind */
 } oeHwBlend_t;
 
+#define OE_HW_DYNAMIC_GEOMETRY 0x100
+/* An opaque billboard uses alpha to carry its unshifted world X and Y as
+ * signed 16-bit coordinates, X in the low word. Its quad still faces the view. */
+#define OE_HW_BILLBOARD_ORIGIN 0x200
+#define OE_HW_BLEND_FLAGS (OE_HW_DYNAMIC_GEOMETRY | OE_HW_BILLBOARD_ORIGIN)
+
 typedef struct {
 	int		tex;			/* texture id */
 	int		blend;			/* oeHwBlend_t */
-	int		alpha;			/* 0..255 */
+	int		alpha;			/* 0..255, or packed anchor for OE_HW_BILLBOARD_ORIGIN */
 	int		xyz[4][3];		/* corners, world 16.16, around the quad */
 	int		st[4][2];		/* texture coordinates 16.16 (1.0 = the whole texture) */
 } oeHwQuad_t;

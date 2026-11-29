@@ -41,6 +41,7 @@ struct uiVertex_t
 	vec4_t xyz;
 	vec3_t st; /* (s/w, t/w, 1/w) - perspective-correct when w varies */
 	vec4_t color; /* rgb = modulate, a = alphaTest threshold */
+    vec3_t reliefView; /* xy = parallax shift, z = depth test against ray-traced models */
 };
 
 uiVertex_t* uiVertexPool;
@@ -48,6 +49,7 @@ int			currentUIVertex = 0;
 
 struct uiRenderPass_t
 {
+    bool additive = false;
 	int				   startVertex;
 	int				   numVertexes;
 	tr_texture*		   texture;
@@ -61,6 +63,7 @@ tr_sampler*					m_sampler;
 static tr_sampler*					m_samplerClamp;
 
 tr_pipeline*				simple_ui_pipeline[MAX_UI_PASSES];
+static tr_pipeline* additivePipeline;
 tr_descriptor_set*			simple_ui_desc_set[MAX_UI_PASSES];
 
 int							numUsedRenderPasses = 0;
@@ -98,7 +101,8 @@ void						GL_InitUI()
 	tr_create_sampler( renderer, &m_sampler );
 
 	// Create our descriptor set.
-	tr_descriptor descriptors[3];
+	tr_descriptor descriptors[4];
+    extern tr_texture* modelDepthTexture;
 	memset( descriptors, 0, sizeof( descriptors ) );
 	descriptors[0].type			 = tr_descriptor_type_uniform_buffer_cbv;
 	descriptors[0].count		 = 1;
@@ -112,13 +116,18 @@ void						GL_InitUI()
 	descriptors[2].count		 = 1;
 	descriptors[2].binding		 = 2;
 	descriptors[2].shader_stages = tr_shader_stage_frag;
+    descriptors[3].type = tr_descriptor_type_texture_srv;
+    descriptors[3].count = 1;
+    descriptors[3].binding = 3;
+    descriptors[3].shader_stages = tr_shader_stage_frag;
 
 	for( int i = 0; i < MAX_UI_PASSES; i++ )
 	{
-		tr_create_descriptor_set( renderer, 3, &descriptors[0], &simple_ui_desc_set[i] );
+		tr_create_descriptor_set(renderer,4,&descriptors[0],&simple_ui_desc_set[i]);
+        simple_ui_desc_set[i]->descriptors[3].textures[0] = modelDepthTexture;
 
 		tr_vertex_layout vertex_layout		   = {};
-		vertex_layout.attrib_count			   = 3;
+		vertex_layout.attrib_count = 4;
 		vertex_layout.attribs[0].semantic	   = tr_semantic_position;
 		vertex_layout.attribs[0].format		   = tr_format_r32g32b32a32_float;
 		vertex_layout.attribs[0].binding	   = 0;
@@ -134,9 +143,18 @@ void						GL_InitUI()
 		vertex_layout.attribs[2].binding	   = 0;
 		vertex_layout.attribs[2].location	   = 1;
 		vertex_layout.attribs[2].offset		   = vertex_layout.attribs[1].offset + tr_util_format_stride( tr_format_r32g32b32_float );
-		tr_pipeline_settings pipeline_settings = { tr_primitive_topo_tri_list };
+		vertex_layout.attribs[3].semantic = tr_semantic_texcoord1;
+        vertex_layout.attribs[3].format = tr_format_r32g32b32_float;
+        vertex_layout.attribs[3].binding = 0;
+        vertex_layout.attribs[3].location = 3;
+        vertex_layout.attribs[3].offset = offsetof(uiVertex_t, reliefView);
+        tr_pipeline_settings pipeline_settings = { tr_primitive_topo_tri_list };
 		pipeline_settings.alphaBlend		   = true;
 		tr_create_pipeline( renderer, simple_ui_shader, &vertex_layout, simple_ui_desc_set[i], uiRenderTarget, &pipeline_settings, &simple_ui_pipeline[i] );
+        if (i == 0) {
+            pipeline_settings.additiveBlend = true;
+            tr_create_pipeline(renderer,simple_ui_shader,&vertex_layout,simple_ui_desc_set[i],uiRenderTarget,&pipeline_settings,&additivePipeline);
+        }
 	}
 
 	tr_create_vertex_buffer( renderer, r_uiVertexBufferSize * sizeof( uiVertex_t ), true, sizeof( uiVertex_t ), &simple_ui_vertex_buffer );
@@ -222,13 +240,14 @@ void GL_RenderUISurface( int numIndexes, drawVert_t* verts, int* indexes, const 
 		uiVertexPool[currentUIVertex + i].color[1] = color[1];
 		uiVertexPool[currentUIVertex + i].color[2] = color[2];
 		uiVertexPool[currentUIVertex + i].color[3] = 0.0f;
+        VectorClear(uiVertexPool[currentUIVertex + i].reliefView);
 	}
 	int texNum	 = stage->bundle[0].image[0]->texnum;
 	pass.texture = textures[texNum].texture;
 
 	for( int i = 0; i < uiRenderPasses.size(); i++ )
 	{
-		if( uiRenderPasses[i].texture == pass.texture )
+		if( uiRenderPasses[i].texture == pass.texture && uiRenderPasses[i].additive == pass.additive )
 		{
 			pass.descriptorset									  = uiRenderPasses[i].descriptorset;
 			pass.descriptorset->descriptors[0].uniform_buffers[0] = ui_uniform_buffer;
@@ -363,6 +382,7 @@ void GL_AddUITexturedQuad( float x, float y, float w, float h,
 	{
 		int			k = order[i];
 		uiVertex_t* v = &uiVertexPool[currentUIVertex + i];
+		VectorClear(v->reliefView);
 		v->xyz[0]	  = xs[k];
 		v->xyz[1]	  = ys[k];
 		v->xyz[2]	  = 0;
@@ -373,12 +393,12 @@ void GL_AddUITexturedQuad( float x, float y, float w, float h,
 		v->color[0]	  = color ? color[0] : 1.0f;
 		v->color[1]	  = color ? color[1] : 1.0f;
 		v->color[2]	  = color ? color[2] : 1.0f;
-		v->color[3]	  = 0.0f;
+		v->color[3]	  = color ? -1.0f-color[3] : 0.0f;
 	}
 
 	for( int i = 0; i < (int)uiRenderPasses.size(); i++ )
 	{
-		if( uiRenderPasses[i].texture == pass.texture )
+		if( uiRenderPasses[i].texture == pass.texture && uiRenderPasses[i].additive == pass.additive )
 		{
 			pass.descriptorset = uiRenderPasses[i].descriptorset;
 			pass.pipeline	   = uiRenderPasses[i].pipeline;
@@ -403,51 +423,58 @@ void GL_AddUITexturedQuad( float x, float y, float w, float h,
 
 /* Append N screen-space triangles (3*N verts) to the UI pass. Used to rasterize
  * CL_Hw/OE AddPolyToScene polys in DXR when a full 3D pipeline is unavailable. */
-void GL_AddUITriangles( int numVerts, const float* xywstcolor, tr_texture* texture, float alphaTest, bool clamp )
+void GL_AddUITriangles( int numVerts, const float* xywstcolor, tr_texture* texture, float alphaTest, bool clamp, bool additive, const float *lightUV, const float *viewUV, bool testModelDepth )
 {
 	(void)clamp; /* global sampler is WRAP (tinydx default); clampMap refinement TODO */
 	/* xywstcolor: per vert [x,y,w,s,t,r,g,b] (8 floats). w=view depth for
 	 * perspective-correct interpolation (3D polys), or 1 for screen-space. */
 	if( renderer == NULL || texture == NULL || uiVertexPool == NULL || numVerts < 3 ) return;
 	int useVerts = ( numVerts / 3 ) * 3;
-	if( currentUIVertex + useVerts > r_uiVertexBufferSize || numUsedRenderPasses >= MAX_UI_PASSES ) return;
+	if( currentUIVertex + useVerts > r_uiVertexBufferSize ) return;
 
 	uiRenderPass_t pass;
+    pass.additive = additive;
 	pass.startVertex  = currentUIVertex;
 	pass.numVertexes  = useVerts;
 	pass.texture	  = texture;
 	pass.descriptorset = NULL;
-	pass.pipeline	  = NULL;
+    pass.pipeline = NULL;
+    for (const auto& existing : uiRenderPasses) {
+        if (existing.texture == texture && existing.additive == additive) {
+            pass.descriptorset = existing.descriptorset;
+            pass.pipeline = existing.pipeline;
+            break;
+        }
+    }
+    if (!pass.descriptorset && numUsedRenderPasses >= MAX_UI_PASSES) return;
 
-	for( int i = 0; i < useVerts; i++ )
+    for( int i = 0; i < useVerts; i++ )
 	{
-		const float* s = xywstcolor + i * 8;
+		const float* s = xywstcolor + i * 9;
 		uiVertex_t* v = &uiVertexPool[currentUIVertex + i];
 		float tx = s[2] > 1e-4f ? s[2] : 1.0f;
 		float invw = 1.0f / tx;
 		v->xyz[0] = s[0]; v->xyz[1] = s[1]; v->xyz[2] = 0; v->xyz[3] = 1.0f;
-		v->st[0]  = s[3] * invw; v->st[1] = s[4] * invw; v->st[2] = invw;
+		v->st[0]  = s[3] * invw; v->st[1] = s[4] * invw; v->st[2] = lightUV ? -invw : invw;
+        v->reliefView[0] = viewUV[0];
+        v->reliefView[1] = viewUV[1];
+        v->reliefView[2] = testModelDepth ? 1.f : 0.f;
+        if (lightUV) { v->xyz[2] = lightUV[0]; v->xyz[3] = lightUV[1]; }
 		v->color[0] = s[5]; v->color[1] = s[6]; v->color[2] = s[7];
-		v->color[3] = alphaTest;
+		v->color[3] = alphaTest > 0 ? alphaTest : -1.0f - s[8];
 	}
 
-	for( int i = 0; i < (int)uiRenderPasses.size(); i++ )
-	{
-		if( uiRenderPasses[i].texture == pass.texture )
-		{
-			pass.descriptorset = uiRenderPasses[i].descriptorset;
-			pass.pipeline	   = uiRenderPasses[i].pipeline;
-			uiRenderPasses.push_back( pass );
-			currentUIVertex += useVerts;
-			return;
-		}
+	if (pass.descriptorset) {
+		uiRenderPasses.push_back(pass);
+		currentUIVertex += useVerts;
+		return;
 	}
 
 	pass.descriptorset									  = simple_ui_desc_set[numUsedRenderPasses];
 	pass.descriptorset->descriptors[0].uniform_buffers[0] = ui_uniform_buffer;
 	pass.descriptorset->descriptors[1].textures[0]		  = pass.texture;
 	pass.descriptorset->descriptors[2].samplers[0]		  = m_sampler;
-	pass.pipeline										  = simple_ui_pipeline[numUsedRenderPasses];
+	pass.pipeline										  = additive ? additivePipeline : simple_ui_pipeline[numUsedRenderPasses];
 	numUsedRenderPasses++;
 	uiRenderPasses.push_back( pass );
 	currentUIVertex += useVerts;

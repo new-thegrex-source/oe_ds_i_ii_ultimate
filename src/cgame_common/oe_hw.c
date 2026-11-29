@@ -136,9 +136,27 @@ short *Hw_flatTiles(void) { return flatTiles; }
 void Hw_addLight(int x, int y, int z, int radius, int red, int green, int blue, int power)
 {
 	oeHwLight_t *light;
-	if (!inScene || radius <= 0 || power <= 0 || scene.numLights >= OE_HW_MAX_LIGHTS)
+	if (!inScene || radius <= 0 || power <= 0)
 		return;
-	light = &scene.lights[scene.numLights++];
+	if (scene.numLights < OE_HW_MAX_LIGHTS) {
+        light = &scene.lights[scene.numLights++];
+    } else {
+        int vx = scene.viewX >> 16, vy = scene.viewY >> 16;
+        int dx = x - vx, dy = y - vy;
+        int farthest = dx*dx + dy*dy, i;
+        light = NULL;
+        for (i = 0; i < scene.numLights; ++i) {
+            int d;
+            dx = scene.lights[i].x - vx;
+            dy = scene.lights[i].y - vy;
+            d = dx*dx + dy*dy;
+            if (d > farthest) {
+                farthest = d;
+                light = &scene.lights[i];
+            }
+        }
+        if (!light) return;
+    }
 	light->x = x;
 	light->y = y;
 	light->z = z;

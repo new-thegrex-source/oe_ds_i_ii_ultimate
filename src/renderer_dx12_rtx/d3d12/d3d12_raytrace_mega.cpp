@@ -20,20 +20,19 @@ extern ComPtr<ID3D12DescriptorHeap> m_srvUavHeap;
 iceMegaTexture*						diffuseMegaTexture = NULL;
 iceMegaTexture*						normalMegaTexture  = NULL;
 
-void								GL_InitMegaTextures()
+void GL_ShutdownMegaTextures()
 {
-	if( diffuseMegaTexture != NULL )
-	{
-		delete diffuseMegaTexture;
-		diffuseMegaTexture = NULL;
-	}
+	megaTexture = {};
+	megaTextureNormal = {};
+	delete diffuseMegaTexture;
+	diffuseMegaTexture = nullptr;
+	delete normalMegaTexture;
+	normalMegaTexture = nullptr;
+}
 
-	if( normalMegaTexture != NULL )
-	{
-		delete normalMegaTexture;
-		normalMegaTexture = NULL;
-	}
-
+void GL_InitMegaTextures()
+{
+	GL_ShutdownMegaTextures();
 	diffuseMegaTexture = new iceMegaTexture();
 	diffuseMegaTexture->InitTexture();
 
@@ -241,14 +240,14 @@ iceMegaTexture::~iceMegaTexture()
 {
 	for( int i = 0; i < megaEntries.size(); i++ )
 	{
-		delete megaEntries[i].data_copy;
+		delete[] megaEntries[i].data_copy;
 		megaEntries[i].data_copy = NULL;
 	}
 	megaEntries.clear();
 
 	if( megaTextureBuffer != NULL )
 	{
-		delete megaTextureBuffer;
+		delete[] megaTextureBuffer;
 		megaTextureBuffer = NULL;
 	}
 
@@ -301,6 +300,10 @@ void iceMegaTexture::RegisterTexture( const char* texturePath, int width, int he
 	// common->Printf("RegisterTexture: %s\n", texturePath);
 
 	idSubImage	 subImage = imagePacker->PackImage( width, height, false );
+	if ( subImage.width != width || subImage.height != height ) {
+		Com_Printf( "DXRT: texture atlas full, cannot place %s (%dx%d)\n", texturePath, width, height );
+		return;
+	}
 
 	// Check to make sure we don't have any megaEntries
 	iceMegaEntry newEntry;

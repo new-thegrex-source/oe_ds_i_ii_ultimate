@@ -249,18 +249,25 @@ static void SCR_DrawPhoneScreen( void ) {
 	float dw, dh, x, y;
 	int vw = cls.glconfig.vidWidth, vh = cls.glconfig.vidHeight;
 
-	SCR_FillPixelRect( 0, 0, vw, vh, black );
+	qboolean dx12 = !Q_stricmp(Cvar_VariableString("r_renderer"), "renderer_dx12_RTX");
+    if (!dx12) SCR_FillPixelRect(0, 0, vw, vh, black);
 
-	if ( CL_HwWorldViewActive() ) {
+    if ( CL_HwWorldViewActive() ) {
 		CL_HwDrawWorldView();
 		return;
 	}
 	if ( !CL_GameVisible() || !OE_ScreenImage( &w, &h, &texW, &texH, &version ) || w <= 0 || h <= 0 ) {
+        if (dx12) SCR_FillPixelRect(0,0,vw,vh,black);
 		return;
 	}
 
 	SCR_PhoneRect( w, h, &x, &y, &dw, &dh );
-	if ( CL_HwDraw( x, y, dw, dh ) ) {
+	if (dx12) {
+        // The DXR compositor overlays UI after the traced scene. Clear only the bars.
+        if (x>0) { SCR_FillPixelRect(0,0,x,vh,black); SCR_FillPixelRect(x+dw,0,vw-x-dw,vh,black); }
+        if (y>0) { SCR_FillPixelRect(x,0,dw,y,black); SCR_FillPixelRect(x,y+dh,dw,vh-y-dh,black); }
+    }
+    if ( CL_HwDraw( x, y, dw, dh ) ) {
 		return;	// the 3D view on the GPU with the game's 2D on top
 	}
 	SCR_UploadScreen();

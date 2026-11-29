@@ -592,6 +592,7 @@ typedef struct tr_pipeline_settings
 	tr_cull_mode				  cull_mode;
 	tr_front_face				  front_face;
 	bool						  alphaBlend;
+	bool additiveBlend;
 	bool						  depth;
 	tr_tessellation_domain_origin tessellation_domain_origin; // Has no effect in DX, here for consistency
 } tr_pipeline_settings;
@@ -1308,6 +1309,9 @@ void tr_create_renderer( const char* app_name, const tr_renderer_settings* setti
 
 		p_renderer->dx_device	 = device;
 		p_renderer->dx_swapchain = swapChain;
+        // tr_destroy_renderer releases both objects supplied by the caller.
+        device->AddRef();
+        swapChain->AddRef();
 
 		// Allocate storage for image acquired fences
 		p_renderer->image_acquired_fences = ( tr_fence** )calloc( p_renderer->settings.swapchain.image_count, sizeof( *( p_renderer->image_acquired_fences ) ) );
@@ -4373,10 +4377,10 @@ void tr_internal_dx_create_pipeline_state( tr_renderer* p_renderer,
 			blend_desc.RenderTarget[attrib_index].BlendEnable			= TRUE;
 			blend_desc.RenderTarget[attrib_index].LogicOpEnable			= FALSE;
 			blend_desc.RenderTarget[attrib_index].SrcBlend				= D3D12_BLEND_SRC_ALPHA;
-			blend_desc.RenderTarget[attrib_index].DestBlend				= D3D12_BLEND_INV_SRC_ALPHA;
+			blend_desc.RenderTarget[attrib_index].DestBlend				= p_pipeline_settings->additiveBlend ? D3D12_BLEND_ONE : D3D12_BLEND_INV_SRC_ALPHA;
 			blend_desc.RenderTarget[attrib_index].BlendOp				= D3D12_BLEND_OP_ADD;
-			blend_desc.RenderTarget[attrib_index].SrcBlendAlpha			= D3D12_BLEND_SRC_ALPHA;
-			blend_desc.RenderTarget[attrib_index].DestBlendAlpha		= D3D12_BLEND_INV_SRC_ALPHA;
+			blend_desc.RenderTarget[attrib_index].SrcBlendAlpha			= p_pipeline_settings->additiveBlend ? D3D12_BLEND_ZERO : D3D12_BLEND_ONE;
+			blend_desc.RenderTarget[attrib_index].DestBlendAlpha		= p_pipeline_settings->additiveBlend ? D3D12_BLEND_ONE : D3D12_BLEND_INV_SRC_ALPHA;
 			blend_desc.RenderTarget[attrib_index].BlendOpAlpha			= D3D12_BLEND_OP_ADD;
 			blend_desc.RenderTarget[attrib_index].LogicOp				= D3D12_LOGIC_OP_NOOP;
 			blend_desc.RenderTarget[attrib_index].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;

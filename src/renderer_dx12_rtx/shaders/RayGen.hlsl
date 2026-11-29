@@ -7,10 +7,14 @@ cbuffer CameraParams :register( b0 )
 	float4 timeViewOrg;
 	float4 skyInfo;
 	float4 fogInfo;
-	float4 notUsed1;
+	float4 id4Lighting;
 	float4x4 projection;
 	float4x4 viewI;
-	float4x4 projectionI;
+    float4x4 projectionI;
+    float4x4 previousViewProjection;
+    float4x4 currentViewProjection;
+    float4 frameSampling;
+    float4 historyFlags;
 }
 
 Texture2D<float4> MegaTexture :
@@ -19,6 +23,9 @@ register( t1 );
 // Raytracing output texture, accessed as a UAV
 RWTexture2D<float4> gOutput : register( u0 );
 RWTexture2D<float4> gLightOutput : register( u1 );
+RWTexture2D<float> gModelDepth : register(u2);
+RWTexture2D<float> gSceneDepth : register(u3);
+RWTexture2D<float2> gMotion : register(u4);
 
 // Raytracing acceleration structure, accessed as a SRV
 RaytracingAccelerationStructure SceneBVH : register( t0 );
@@ -63,8 +70,12 @@ HitInfo FirePrimaryRay()
 	// (often maps to pixels, so this could represent a pixel coordinate).
 	uint2 launchIndex = DispatchRaysIndex().xy;
 	float2 dims = float2( DispatchRaysDimensions().xy );
-	float2 d = ( ( ( launchIndex.xy + 0.5f ) / dims.xy ) * 2.f - 1.f );
-	// Define a ray, consisting of origin, direction, and the min-max distance
+    const float2 samplePixel = float2(launchIndex) + 0.5 + frameSampling.xy;
+    const float2 outputPixel = samplePixel * frameSampling.zw / dims;
+    float2 d = samplePixel / dims * 2 - 1;
+    if (id4Lighting.x != 0)
+        d = (outputPixel - skyInfo.xy) / max(skyInfo.zw, 1.0) * 2 - 1;
+    // Define a ray, consisting of origin, direction, and the min-max distance
 	// values
 	// #DXR Extra: Perspective Camera
 	float aspectRatio = dims.x / dims.y;
@@ -85,7 +96,7 @@ HitInfo FirePrimaryRay()
 
 		// Parameter name: RayFlags
 		// Flags can be used to specify the behavior upon hitting a surface
-		RAY_FLAG_CULL_FRONT_FACING_TRIANGLES,
+		id4Lighting.x != 0 ? RAY_FLAG_NONE : RAY_FLAG_CULL_FRONT_FACING_TRIANGLES,
 
 		// Parameter name: InstanceInclusionMask
 		// Instance inclusion mask, which can be used to mask out some geometry to
@@ -131,7 +142,13 @@ HitInfo FirePrimaryRay()
 		payload
 	);
 
-	gOutput[launchIndex] = float4( payload.colorAndDistance.rgb, 1.f );
+	if (id4Lighting.x != 0 && payload.colorAndDistance.w > 0) {
+        // Resolve per-pixel material lighting before the legacy light-buffer blur.
+        gOutput[launchIndex] = float4(payload.colorAndDistance.rgb * payload.lightColor.rgb, 1);
+        gLightOutput[launchIndex] = float4(1,1,1,1);
+        return payload;
+    }
+    gOutput[launchIndex] = float4( payload.colorAndDistance.rgb, 1.f );
 	gLightOutput[launchIndex] += float4( payload.lightColor.rgb, 1.f );
 
 	return payload;
@@ -164,11 +181,44 @@ void RayGen()
 {
 	HitInfo hit = FirePrimaryRay();
 
-	uint2 launchIndex = DispatchRaysIndex().xy;
+    uint2 launchIndex = DispatchRaysIndex().xy;
+    const bool surface = hit.colorAndDistance.w > 0;
+    const float4 world = float4(hit.worldOrigin.xyz, 1);
+    const float4 clip = surface ? mul(currentViewProjection, world) : 0;
+    if (historyFlags.z != 0) {
+        const float viewDepth = surface ? max(clip.w, 0.1) : 1000.0;
+        // Encode non-reversed D3D depth from the positive camera-space distance.
+        gSceneDepth[launchIndex] = saturate((1 - 0.1 / viewDepth) * (1000.0 / 999.9));
+    }
+    float modelDepth = 0;
+    if (id4Lighting.z != 0 && surface && hit.worldNormal.w == 1) {
+        const float3 forwardView = mul(projectionI, float4(0, 0, 1, 1)).xyz;
+        const float3 forward = normalize(mul(viewI, float4(forwardView, 0)).xyz);
+        modelDepth = dot(hit.worldOrigin.xyz - timeViewOrg.yzw, forward);
+    }
+    if (historyFlags.x != 0) {
+        float2 motion = 0;
+        if (surface && clip.w > 0.1 && historyFlags.y != 0) {
+            const float4 previous = mul(previousViewProjection, world);
+            if (previous.w > 0.1)
+                motion = (previous.xy / previous.w - clip.xy / clip.w) *
+                    (0.5 * skyInfo.zw * DispatchRaysDimensions().xy / frameSampling.zw);
+        }
+        gMotion[launchIndex] = motion;
+        // Keep sprite occlusion at the output resolution, independent of the ray dispatch size.
+        const float2 scale = frameSampling.zw / DispatchRaysDimensions().xy;
+        const uint2 first = uint2(ceil(float2(launchIndex) * scale));
+        const uint2 last = min(uint2(frameSampling.zw), uint2(ceil(float2(launchIndex + 1) * scale)));
+        for (uint y = first.y; y < last.y; ++y)
+            for (uint x = first.x; x < last.x; ++x)
+                gModelDepth[uint2(x, y)] = modelDepth;
+    } else {
+        gModelDepth[launchIndex] = modelDepth;
+    }
 
 	if( hit.colorAndDistance.w == -1 )
 	{
-		float3 sky = CalculateClouds();
+		float3 sky = id4Lighting.x != 0 ? float3(0,0,0) : CalculateClouds();
 		gOutput[launchIndex] = float4( sky.x, sky.y, sky.z, 1.0 );
 		gLightOutput[launchIndex] = float4( 1, 1, 1, 1 );
 		gLightOutput[launchIndex] = float4( 1, 1, 1, 1 );

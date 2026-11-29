@@ -5,6 +5,9 @@ struct ShadowHitInfo
 {
 	bool isHit;
 	float4 vertinfo;
+	uint vertexBase;
+	uint instance;
+	float2 baryUV;
 };
 
 struct Attributes
@@ -16,6 +19,9 @@ struct Attributes
 void ShadowClosestHit( inout ShadowHitInfo hit,	Attributes bary )
 {
 	hit.isHit = true;
+	hit.vertexBase = 3 * PrimitiveIndex();
+	hit.instance = InstanceID();
+	hit.baryUV = bary.uv;
 	hit.vertinfo.xyz = WorldRayOrigin() + RayTCurrent() * WorldRayDirection();
 }
 

@@ -753,8 +753,14 @@ static void buildOptions(Menu *menu, MenuSystem *ms, int menuId)
 	Applet *app = g_app;
 	Canvas *cv = app->canvas;
 
-	ms->maxDigits = 5;
-	if (menuId == 0x66) {
+	Options_videoPage(menuId == 0x140 || menuId == 0x141);
+    ms->maxDigits = 5;
+    if (menuId == 0x140 || menuId == 0x141) {
+        ms->backMenu = menuId == 0x140 ? 0x11 : 0x66;
+        ms->type = menuId == 0x140 ? 8 : 1;
+        addId(menu, 0x4b, 0);
+    } else {
+    if (menuId == 0x66) {
 		ms->backMenu = 100;
 		ms->type = 1;
 	} else {
@@ -783,9 +789,11 @@ static void buildOptions(Menu *menu, MenuSystem *ms, int menuId)
 	}
 	menu->volume = app->sndSys->volume;
 	Menus_setVolumeItem(menu, ms->numItems++);
+    }
 
 	/* port: the engine's settings (cgame_common/oe_options.c, handled in selectOptions) */
-	for (int i = 0; i < Options_count(); i++) {
+	const int optionCount = Options_count();
+	for (int i = 0; i < optionCount; i++) {
 		char label[32], value[16];
 		String a, b;
 		Options_row(i, label, value);
@@ -1035,6 +1043,8 @@ void Menu_initMenu(Menu *menu, int menuId)
 
 	case 0x11:
 	case 0x66:
+    case 0x140:
+    case 0x141:
 		buildOptions(menu, ms, menuId);
 		break;
 

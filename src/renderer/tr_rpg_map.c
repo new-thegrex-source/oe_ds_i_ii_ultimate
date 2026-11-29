@@ -13,6 +13,7 @@ typedef struct {
 	rpgMapInfo_t *info;
 	const oeRpgTile_t *tiles;
 	int tileCount;
+	int doom2Format;
 	oeHwQuad_t *out;
 	int capacity;
 	int count;
@@ -41,6 +42,14 @@ static void Rpg_AddQuad( rpgMeshSink_t *sink, const oeRpgTile_t *tile,
 	}
 }
 
+static int Rpg_PolyVerts( int flags, int doom2Format ) {
+	return doom2Format ? RPG_MAP_POLY_VERTS_D2( flags ) : RPG_MAP_POLY_VERTS_WOLF( flags );
+}
+
+static int Rpg_PolyAxis( int flags, int doom2Format ) {
+	return doom2Format ? RPG_MAP_POLY_AXIS_D2( flags ) : RPG_MAP_POLY_AXIS_WOLF( flags );
+}
+
 static int Rpg_Leaf( const unsigned char *leaf, int size, rpgMeshSink_t *sink ) {
 	const unsigned char *p = leaf, *end = leaf + size;
 	int meshes;
@@ -62,8 +71,8 @@ static int Rpg_Leaf( const unsigned char *leaf, int size, rpgMeshSink_t *sink ) 
 			if ( p == end )
 				return -1;
 			flags = *p++;
-			axis = RPG_MAP_POLY_AXIS( flags );
-			n = RPG_MAP_POLY_VERTS( flags );
+			axis = Rpg_PolyAxis( flags, sink->doom2Format );
+			n = Rpg_PolyVerts( flags, sink->doom2Format );
 			if ( (n == 2 && axis == 3) || end - p < 5 * n )
 				return -1;
 			count = n == 2 ? 4 : n;
@@ -111,8 +120,8 @@ static int Rpg_Leaf( const unsigned char *leaf, int size, rpgMeshSink_t *sink ) 
 }
 
 int R_RpgLeafQuads( const unsigned char *leaf, int size, const oeRpgTile_t *tiles,
-	int tileCount, oeHwQuad_t *out, int capacity ) {
-	rpgMeshSink_t sink = { NULL, tiles, tileCount, out, capacity, 0 };
+	int tileCount, int doom2Format, oeHwQuad_t *out, int capacity ) {
+	rpgMeshSink_t sink = { NULL, tiles, tileCount, doom2Format, out, capacity, 0 };
 	int consumed = Rpg_Leaf( leaf, size, &sink );
 	return consumed < 0 ? consumed : sink.count;
 }
@@ -121,12 +130,12 @@ static int Rpg_CompareOffset( const void *left, const void *right ) {
 	return *(const int *)left - *(const int *)right;
 }
 
-int R_RpgMapInfo( const unsigned char *model, int size, rpgMapInfo_t *info ) {
+int R_RpgMapInfo( const unsigned char *model, int size, int doom2Format, rpgMapInfo_t *info ) {
 	int position, nodes, polyBytes, normals, media, i, ok = 0;
 	int *offsets;
 	const unsigned char *nodeType, *child1, *polys;
 	rpgMapInfo_t result = { 0 };
-	rpgMeshSink_t sink = { &result };
+	rpgMeshSink_t sink = { &result, NULL, 0, doom2Format, NULL, 0, 0 };
 
 	if ( size < 52 || model[0] != 3 || !Rpg_U32Is( model + 42, 0xDEADBEEFu ) )
 		return 0;

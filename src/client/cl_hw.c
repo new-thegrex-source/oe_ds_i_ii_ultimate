@@ -22,6 +22,7 @@ version.
 // exactly what the game's own renderer drew there.
 
 #include "client.h"
+#include "../oe/oe_local.h"
 #include "../renderer/tr_oe_raster.h"
 #include "../sdl/sdl_gamepad.h"
 #include <math.h>
@@ -47,6 +48,7 @@ typedef struct {
 	byte			*pixels;		// a copy of the source (Z_Malloc)
 	byte			*mask;
 	unsigned short	palette[256];
+	qboolean relief;
 	int				uploaded;		// renderer and texture generations it was uploaded for
 	qhandle_t		shaders[4];		// per oeHwBlend_t
 	int				shaderGen;
@@ -117,7 +119,7 @@ static qboolean CL_HwUploadReplacement( hwTexture_t *t ) {
 	}
 	tw = CL_HwPow2( w );
 	th = CL_HwPow2( h );
-	rgba = Hunk_AllocateTempMemory( tw * th * 4 );
+	rgba = Z_Malloc( tw * th * 4 );
 	for ( y = 0; y < th; y++ ) {
 		for ( x = 0; x < tw; x++ ) {
 			const byte *s = pic + ( ( y * h / th ) * w + x * w / tw ) * 4;
@@ -134,9 +136,33 @@ static qboolean CL_HwUploadReplacement( hwTexture_t *t ) {
 			o[0] = (byte)r, o[1] = (byte)g, o[2] = (byte)b, o[3] = s[3];
 		}
 	}
-	Z_Free( pic );
-	re.UploadImageEx( va( "*oetex/%d", d->id ), rgba, tw, th, CL_HwImageFlags( d ) );
-	Hunk_FreeTempMemory( rgba );
+    t->relief = qfalse;
+    if (((d->source >> 24) & 255) == OE_HWSRC_SPRITE &&
+        Cvar_VariableIntegerValue("r_dx12RTXActive") &&
+        Cvar_VariableIntegerValue("r_id4RayLighting")) {
+        char heightPath[MAX_QPATH];
+        int hw, hh;
+        byte *height;
+        COM_StripExtension(path, heightPath, sizeof(heightPath));
+        Q_strcat(heightPath, sizeof(heightPath), "_height.png");
+        if (FS_ReadFile(heightPath, NULL) > 0 && (height = OE_LoadImageRGBA(heightPath, &hw, &hh)) != NULL) {
+            /* Diffuse and linear height share a descriptor in the projected sprite pass. */
+            byte *atlas = Z_Malloc(tw * th * 8);
+            for (y = 0; y < th; ++y) {
+                byte *row = atlas + y * tw * 8;
+                Com_Memcpy(row, rgba + y * tw * 4, tw * 4);
+                for (x = 0; x < tw; ++x)
+                    Com_Memcpy(row + (tw + x)*4, height + ((y*hh/th)*hw + x*hw/tw)*4, 4);
+            }
+            re.UploadImageEx(va("*oetex/%d/relief", d->id), atlas, tw*2, th, CL_HwImageFlags(d));
+            Z_Free(atlas);
+            Z_Free(height);
+            t->relief = qtrue;
+        }
+    }
+    Z_Free( pic );
+    re.UploadImageEx( va( "*oetex/%d", d->id ), rgba, tw, th, CL_HwImageFlags( d ) );
+	Z_Free( rgba );
 	t->uploaded = rendererGen * 1024 + textureGen;
 	return qtrue;
 }
@@ -256,7 +282,7 @@ static qhandle_t CL_HwShader( int id, int blend ) {
 	}
 	if ( !t->shaders[blend] ) {
 		// the image name is that of the texture; a shader name per blend mode
-		t->shaders[blend] = re.RegisterShaderText( va( "*oetex/%d/%d", id, blend ),
+		t->shaders[blend] = re.RegisterShaderText( va( "*oetex/%d%s/%d", id, t->relief && blend == OE_HWB_OPAQUE ? "/relief" : "", blend ),
 			va( "{ cull none nopicmip { %s *oetex/%d %s } }",
 				( t->desc.flags & OE_HWTEX_REPEAT ) ? "map" : "clampMap", id, stages[blend] ) );
 	}
@@ -599,16 +625,75 @@ static void CL_HwViewRect( refdef_t *rd, const oeHwScene_t *s, float sx, float s
 	rd->time = cls.realtime;
 }
 
+/* Doom II RPG and Wolf RPG keep a 480x320 compatibility surface for their
+ * menus and HUD. When their geometry is submitted to the id Tech 3 renderer,
+ * render the 3D world over the whole client window while the 2D overlay stays
+ * in its normal phone-screen rectangle. */
+static qboolean CL_HwRpgFullWindow( void ) {
+	return OE_RpgHardwareActive();
+}
+
 /* the polygons of the shown frame's 3D view into a new scene, seen along axis (Orcs & Elves DS:
  * the cartridge's map and the module's sprites, cl_dsmap.c) */
 static float CL_HwViewYaw(float base);
-static void CL_HwAddScene( vec3_t axis[3] ) {
+static qboolean CL_HwAddSpriteModel(const oeHwQuad_t *quad, int source) {
+    const char *path;
+    qhandle_t model;
+    refEntity_t ent;
+    vec3_t left, right, top, horizontal;
+    float spanS, spanT, height;
+
+    if ((quad->blend & ~OE_HW_BLEND_FLAGS) != OE_HWB_OPAQUE)
+        return qfalse;
+    path = OE_SpriteModelOverride(source);
+    if (!path)
+        return qfalse;
+    spanS = (quad->st[1][0] - quad->st[0][0]) / 65536.0f;
+    spanT = (quad->st[3][1] - quad->st[0][1]) / 65536.0f;
+    if (fabsf(spanS) < 0.001f || fabsf(spanT) < 0.001f)
+        return qfalse;
+    CL_HwPoint(quad->xyz[3], left);
+    CL_HwPoint(quad->xyz[2], right);
+    CL_HwPoint(quad->xyz[0], top);
+    VectorSubtract(right, left, horizontal);
+    height = (top[2]-left[2]) / fabsf(spanT);
+    if (VectorLength(horizontal) < 0.01f || height <= 0)
+        return qfalse;
+
+    model = re.RegisterModel(path);
+    if (!model) return qfalse;
+    Com_Memset(&ent,0,sizeof(ent));
+    ent.reType = RT_MODEL;
+    ent.hModel = model;
+    ent.nonNormalizedAxes = qtrue;
+    if (quad->blend & OE_HW_BILLBOARD_ORIGIN) {
+        const unsigned origin = (unsigned)quad->alpha;
+        const float scale = height / 64.0f;
+        ent.origin[0] = (short)(origin & 0xffffu);
+        ent.origin[1] = -(short)(origin >> 16);
+        ent.axis[0][0] = scale;
+        ent.axis[1][1] = scale;
+    } else {
+        VectorMA(left, (0.5f - quad->st[3][0] / 65536.0f) / spanS, horizontal, ent.origin);
+        VectorScale(horizontal, 1.0f / (64.0f * spanS), ent.axis[0]);
+        VectorSet(ent.axis[1], -ent.axis[0][1], ent.axis[0][0], 0);
+    }
+    ent.origin[2] = left[2] + (quad->st[3][1] / 65536.0f - 1.0f) * height;
+    ent.axis[2][2] = height / 64;
+    Com_Memset(ent.shaderRGBA, 255, sizeof(ent.shaderRGBA));
+    re.AddRefEntityToScene(&ent);
+    return qtrue;
+}
+
+static void CL_HwAddScene( vec3_t axis[3], qboolean spritesOnly ) {
 	const oeHwScene_t *s = &hwShown.scene;
 	polyVert_t	v[4];
 	int			i, k, fade;
 	qboolean	remasteredLighting = Cvar_VariableIntegerValue( "r_oe_remasteredlighting" ) ? qtrue : qfalse;
     qboolean converted;
     qboolean modelOverrides;
+    qboolean spriteModels = Cvar_VariableIntegerValue("oe_replaceSpritesWithModels") &&
+        (spritesOnly || !Cvar_VariableIntegerValue("r_dx12RTXActive"));
 
 	re.ClearScene();
 	if ( CL_DsModuleMapActive() ) {
@@ -616,18 +701,23 @@ static void CL_HwAddScene( vec3_t axis[3] ) {
 		return;
 	}
 	fade = s->fade < 0 ? 0 : s->fade > 255 ? 255 : s->fade;
-    converted=CL_BrewDsActive();
+    converted=!spritesOnly && CL_BrewDsActive();
     if(converted)CL_BrewDsAddScene(fade);
     modelOverrides = CL_DsModelOverridesActive();
 
 	for ( i = 0; i < s->numQuads; i++ ) {
 		const oeHwQuad_t *q = &hwShown.quads[i];
+		if (spritesOnly && !(q->blend & OE_HW_DYNAMIC_GEOMETRY) && (q->tex<=0 || q->tex>=OE_HW_MAX_TEXTURES || ((hwTextures[q->tex].desc.source>>24)&255)!=OE_HWSRC_SPRITE)) continue;
+		if (spriteModels && q->tex > 0 && q->tex < OE_HW_MAX_TEXTURES &&
+			CL_HwAddSpriteModel(q, hwTextures[q->tex].desc.source))
+			continue;
 		if ( modelOverrides && q->tex > 0 && q->tex < OE_HW_MAX_TEXTURES &&
 			CL_DsModelOverrideQuad( hwTextures[q->tex].desc.source, q, axis, fade ) ) continue;
         if(converted && q->tex>0 && q->tex<OE_HW_MAX_TEXTURES &&
            ((hwTextures[q->tex].desc.source>>24)&255)==OE_HWSRC_WALL && CL_BrewDsStaticQuad(q,hwTextures[q->tex].desc.source))continue;
-		qhandle_t sh = CL_HwShader( q->tex, q->blend );
-		int alpha = q->blend == OE_HWB_ALPHA || q->blend == OE_HWB_ADD ? q->alpha : 255;
+        int blend = q->blend & ~OE_HW_BLEND_FLAGS;
+		qhandle_t sh = CL_HwShader( q->tex, blend );
+		int alpha = blend == OE_HWB_ALPHA || blend == OE_HWB_ADD ? q->alpha : 255;
 		if ( !sh ) {
 			continue;
 		}
@@ -635,14 +725,15 @@ static void CL_HwAddScene( vec3_t axis[3] ) {
 			CL_HwPoint( q->xyz[k], v[k].xyz );
 			v[k].st[0] = q->st[k][0] / 65536.0f;
 			v[k].st[1] = q->st[k][1] / 65536.0f;
-			if ( remasteredLighting && q->blend == OE_HWB_OPAQUE )
+			if ( !spritesOnly && remasteredLighting && blend == OE_HWB_OPAQUE )
 				CL_HwRemasteredColor( &v[k], q->xyz[k], s, fade, alpha );
 			else
-				CL_HwColor( &v[k], q->blend == OE_HWB_MULTIPLY ? 255 : fade, alpha );
+				CL_HwColor( &v[k], blend == OE_HWB_MULTIPLY ? 255 : fade, alpha );
 		}
 		re.AddPolyToScene( sh, 4, v, 1 );
 	}
 
+	if (spritesOnly) return;
 	// floor and ceiling tiles
 	for ( i = 0; i < 2048; i++ ) {
 		int tex = hwShown.tiles[i], tx = ( i & 1023 ) & 31, ty = ( i & 1023 ) >> 5;
@@ -680,6 +771,14 @@ static void CL_HwDrawScene( float sx, float sy, float scale ) {
 
 	Com_Memset( &rd, 0, sizeof( rd ) );
 	CL_HwViewRect( &rd, s, sx, sy, scale );
+	if ( CL_HwRpgFullWindow() && cls.glconfig.vidWidth > 0 && cls.glconfig.vidHeight > 0 ) {
+		rd.x = 0;
+		rd.y = 0;
+		rd.width = cls.glconfig.vidWidth;
+		rd.height = cls.glconfig.vidHeight;
+		rd.fov_x = 90.0f;
+		rd.fov_y = (float)( atan2( rd.height, rd.width ) * 360.0 / M_PI );
+	}
 	rd.vieworg[0] = s->viewX / 65536.0f;
 	rd.vieworg[1] = -s->viewY / 65536.0f;
 	rd.vieworg[2] = s->viewZ / 65536.0f;
@@ -690,8 +789,11 @@ static void CL_HwDrawScene( float sx, float sy, float scale ) {
 			Com_Printf( "cl_hw: drawing %.0f %.0f %.0f angle %d\n", rd.vieworg[0], -rd.vieworg[1], rd.vieworg[2], s->angle );
 		}
 	}
-	CL_HwAddScene( rd.viewaxis );
+	CL_HwAddScene( rd.viewaxis, qfalse );
 	rd.rdflags = RDF_NOWORLDMODEL;
+	if ( CL_HwRpgFullWindow() ) {
+		rd.rdflags |= RDF_OE_RPGSCENE;
+	}
 	re.RenderScene( &rd );
 }
 
@@ -824,10 +926,13 @@ static qboolean CL_Q3LoadMap( const char *arg ) {
 	if ( q3MapName[0] && !Q_stricmp( q3MapName, name ) ) {
 		return qtrue;	// already loaded
 	}
-	if ( q3MapName[0] ) {
-		CL_Vid_Restart_f();	// the renderer holds one world until it restarts
+	if ( !q3MapName[0] || !CL_ReloadRendererWorld( name ) ) {
+		if ( q3MapName[0] ) {
+			CL_Vid_Restart_f();
+		}
+		re.LoadWorld( name );
 	}
-	re.LoadWorld( name );
+	OE_RegisterSpriteModelOverrides( re.RegisterModel );
 	Q_strncpyz( q3MapName, name, sizeof( q3MapName ) );
 	CL_Q3FindSpawn();
 	return qtrue;
@@ -859,7 +964,19 @@ static qboolean CL_HwGameBSPEnabled( void ) {
 }
 
 static void CL_HwApplyGameBSP( void ) {
-	if ( !CL_HwGameBSPEnabled() ) {
+	char proc[MAX_QPATH];
+    if (!Q_stricmp(Cvar_VariableString("fs_game"),"oe2") &&
+        Cvar_VariableIntegerValue("r_dx12RTXActive") &&
+        Cvar_VariableIntegerValue("r_id4RayLighting") && q3PendingGameMap[0]) {
+        Com_sprintf(proc,sizeof(proc),"maps/%s.proc",q3PendingGameMap);
+        if (!Q_stricmp(proc,q3MapName) && q3AutoPlayover) return;
+        if (FS_ReadFile(proc,NULL)>0 && CL_Q3LoadMap(proc)) {
+            CL_Q3StartPlayover();
+            q3AutoPlayover=qtrue;
+            return;
+        }
+    }
+    if ( !CL_HwGameBSPEnabled() ) {
 		if ( q3AutoPlayover && q3Mode == Q3_PLAYOVER ) q3Mode = Q3_NONE;
 		q3AutoPlayover = qfalse;
 		return;
@@ -1020,7 +1137,15 @@ static void CL_HwGameStopped( void ) {
 /* the game's camera of the shown frame, moved onto the map */
 static void CL_Q3PlayoverView( refdef_t *rd, float *yawOut ) {
 	const oeHwScene_t *s = &hwShown.scene;
-	float scale = oe_playoverScale->value > 0 ? oe_playoverScale->value : 1.0f;
+	if (!Q_stricmpn(q3MapName,"maps/oe2_",9) && strstr(q3MapName,".proc")) {
+        rd->vieworg[0]=s->viewX/65536.0f;
+        rd->vieworg[1]=-s->viewY/65536.0f;
+        rd->vieworg[2]=s->viewZ/65536.0f;
+        *yawOut=CL_HwViewYaw(s->angle*(360.0f/1024.0f));
+        CL_HwViewAxis(*yawOut,CL_HwViewPitch(),rd->viewaxis);
+        return;
+    }
+    float scale = oe_playoverScale->value > 0 ? oe_playoverScale->value : 1.0f;
 	float dx = ( s->viewX - poAnchorX ) / 65536.0f, dy = -( s->viewY - poAnchorY ) / 65536.0f;	// Quake 3 axes
 	float rot = DEG2RAD( q3SpawnYaw - poAnchorAngle * ( 360.0f / 1024.0f ) );
 	float yaw = q3SpawnYaw + ( s->angle - poAnchorAngle ) * ( 360.0f / 1024.0f );
@@ -1030,6 +1155,60 @@ static void CL_Q3PlayoverView( refdef_t *rd, float *yawOut ) {
 	rd->vieworg[2] = q3SpawnOrigin[2] + 26 + scale * ( s->viewZ - poAnchorZ ) / 65536.0f;
 	CL_HwViewAxis( yaw, 0, rd->viewaxis );
 	*yawOut = yaw;
+}
+
+/* Use the last game scene in freecam as well. Flying past a tile does
+ * not execute its scripts; the BREW player owns the active ceiling. */
+static void CL_OE2ApplyCeiling( refdef_t *rd ) {
+	if ( hwShown.valid && !Q_stricmpn(q3MapName, "maps/oe2_", 9) &&
+	     strstr(q3MapName, ".proc") && hwShown.scene.ceilZ > 0 &&
+	     hwShown.scene.ceilZ <= (64 << 16) )
+		rd->rdflags |= RDF_OE2_LOW_CEILING;
+}
+
+static float lanternRaise;
+static int lanternUpdateTime;
+
+static void CL_UpdateLantern(void) {
+    int now = Sys_Milliseconds();
+    qboolean active = Cvar_VariableIntegerValue("r_dx12RTXActive") &&
+        q3Mode == Q3_PLAYOVER && !Q_stricmpn(q3MapName, "maps/oe2_", 9) &&
+        strstr(q3MapName, ".proc") && Cvar_VariableIntegerValue("r_oeDarkMode");
+    if (!active) {
+        lanternRaise = 0;
+    } else if (lanternUpdateTime) {
+        float step = Com_Clamp(0, 1, (now-lanternUpdateTime) / 220.0f);
+        if (!Cvar_VariableIntegerValue("oe_lantern"))
+            step = -step;
+        lanternRaise = Com_Clamp(0, 1, lanternRaise + step);
+    }
+    lanternUpdateTime = now;
+}
+
+static void CL_OE2LiveLights(refdef_t *rd) {
+    const oeHwScene_t *s = &hwShown.scene;
+    int i;
+    if (!Cvar_VariableIntegerValue("r_dx12RTXActive") || !hwShown.valid ||
+        Q_stricmpn(q3MapName,"maps/oe2_",9) || !strstr(q3MapName,".proc")) return;
+    if (Cvar_VariableIntegerValue("developer")) {
+        static int lastCount = -1;
+        if (lastCount != s->numLights) {
+            Com_DPrintf("OE2: %d active map lights, ceiling %.0f\n", s->numLights, s->ceilZ / 65536.0f);
+            lastCount = s->numLights;
+        }
+    }
+    rd->rdflags |= RDF_OE2_LIVE_LIGHTS;
+    if (q3Mode == Q3_PLAYOVER && lanternRaise > 0 && Cvar_VariableIntegerValue("r_oeDarkMode")) {
+        vec3_t origin;
+        VectorMA(rd->vieworg, 6, rd->viewaxis[0], origin);
+        re.AddLightToScene(origin, 230, lanternRaise*1.8f, lanternRaise*1.12f, lanternRaise*0.54f);
+    }
+    for (i = 0; i < s->numLights; ++i) {
+        const oeHwLight_t *l = &s->lights[i];
+        vec3_t pos = {(float)l->x, (float)-l->y, (float)l->z};
+        float gain = l->power * (0.009f / 255.0f);
+        re.AddLightToScene(pos, l->radius, gain*l->color[0], gain*l->color[1], gain*l->color[2]);
+    }
 }
 
 static void CL_Q3DrawPlayover( float sx, float sy, float scale ) {
@@ -1047,6 +1226,9 @@ static void CL_Q3DrawPlayover( float sx, float sy, float scale ) {
 	Com_Memset( &rd, 0, sizeof( rd ) );
 	CL_HwViewRect( &rd, &hwShown.scene, sx, sy, scale );
 	CL_Q3PlayoverView( &rd, &yaw );
+	CL_OE2ApplyCeiling( &rd );
+	if (!Q_stricmpn(q3MapName,"maps/oe2_",9) && strstr(q3MapName,".proc")) CL_HwAddScene(rd.viewaxis,qtrue);
+    CL_OE2LiveLights(&rd);
 	re.RenderScene( &rd );
 }
 
@@ -1125,11 +1307,20 @@ int CL_FreeMove( oeFreeMove_t *move ) {
 	}
 	move->yaw = (int)( fpYaw * ( 1024.0f * 64.0f / 360.0f ) );
 	fpYaw -= move->yaw * ( 360.0f / ( 1024.0f * 64.0f ) );	// keep the remainder
+	move->pitch = (int)( fpPitch * ( 1024.0f / 360.0f ) );
 	return mode;
 }
 
 /* the left button acts while exploring freely: qtrue if taken */
 qboolean CL_FreePlayKey( int key, qboolean down ) {
+	if ( down && CL_FreePlayActive() &&
+		( key == 'w' || key == 'a' || key == 's' || key == 'd' ||
+		  key == K_UPARROW || key == K_DOWNARROW || key == K_LEFTARROW || key == K_RIGHTARROW ) ) {
+		const char *game = Cvar_VariableString( "fs_game" );
+		if ( !Q_stricmp( game, "doomrpg" ) || !Q_stricmp( game, "d2rpg" ) ||
+			!Q_stricmp( game, "wolf" ) )
+			return qtrue;
+	}
 	if ( key != K_MOUSE1 || ( down && !CL_FreePlayActive() ) ) {
 		return qfalse;
 	}
@@ -1214,7 +1405,7 @@ void CL_HwDrawWorldView( void ) {
 		// the game's last frame, rendered from (about) here
 		re.ClearScene();
 		if ( hwShown.valid ) {
-			CL_HwAddScene( rd.viewaxis );
+			CL_HwAddScene( rd.viewaxis, qfalse );
 		}
 		rd.rdflags = RDF_NOWORLDMODEL;
 	} else if ( q3Mode == DS_VIEW ) {
@@ -1223,6 +1414,12 @@ void CL_HwDrawWorldView( void ) {
 		rd.rdflags = RDF_NOWORLDMODEL;
 	} else {
 		re.ClearScene();
+		if (fcReturnMode == Q3_PLAYOVER) {
+            CL_OE2ApplyCeiling(&rd);
+            if (hwShown.valid && !Q_stricmpn(q3MapName, "maps/oe2_", 9) && strstr(q3MapName, ".proc"))
+                CL_HwAddScene(rd.viewaxis, qtrue);
+            CL_OE2LiveLights(&rd);
+        }
 	}
 	rd.width = cls.glconfig.vidWidth;
 	rd.height = cls.glconfig.vidHeight;
@@ -1245,6 +1442,7 @@ DRAWING
 qboolean CL_HwDraw( float x, float y, float dw, float dh ) {
 	int w, h, texW, texH, version;
 	CL_HwApplyGameBSP();
+    CL_UpdateLantern();
 
 	if ( !CL_HwAvailable() || !hwOverlayValid || !OE_ScreenImage( &w, &h, &texW, &texH, &version ) ||
 		w != hwOverlayW || h != hwOverlayH ) {
@@ -1272,7 +1470,17 @@ qboolean CL_HwDraw( float x, float y, float dw, float dh ) {
 		}
 	}
 	if(hwShown.valid)CL_HwDrawGpuSprites(x,y,dw,dh,w,h);
-	re.DrawStretchPic( x, y, dw, dh, 0, 0, (float)w / hwOverlayTexW, (float)h / hwOverlayTexH, hwOverlayShader );
+	if (hwShown.valid && lanternRaise > 0) {
+        const oeHwScene_t *scene = &hwShown.scene;
+        float size = scene->rect[3] * dh / h * 0.70f;
+        float left = x + scene->rect[0] * dw / w;
+        float bottom = y + (scene->rect[1] + scene->rect[3]) * dh / h;
+        qhandle_t lantern = re.RegisterShaderNoMip("Textures/STEXELS_HD/lantern_hand.png");
+        float eased = lanternRaise * lanternRaise * (3.0f - 2.0f*lanternRaise);
+        float visibleHeight = size * eased;
+        re.DrawStretchPic(left, bottom-visibleHeight, size, visibleHeight, 0, 0, 1, eased, lantern);
+    }
+    re.DrawStretchPic( x, y, dw, dh, 0, 0, (float)w / hwOverlayTexW, (float)h / hwOverlayTexH, hwOverlayShader );
 	return qtrue;
 }
 
@@ -1284,9 +1492,19 @@ void CL_HwRendererStarted( void ) {
 }
 
 void CL_HwInit( void ) {
+	Cvar_Get("oe_hwBillboardOrigins", "1", CVAR_ROM);
 	Cmd_AddCommand("oe_gpuWeaponStats",CL_HwGpuStats_f);
 	oe_gpuWeapons = Cvar_Get("oe_gpuWeapons","1",CVAR_ARCHIVE);
 	oe_renderer = Cvar_Get( "oe_renderer", "1", CVAR_ARCHIVE );	// read when a game starts
+	// Map selection reads this before the DXR world or its lights exist.
+	Cvar_Get( "r_id4RayLighting", "1", CVAR_ARCHIVE );
+    Cvar_Get("r_oeDarkMode", "0", CVAR_ARCHIVE);
+    Cvar_Get("r_oeRTXLightingQuality", "3", CVAR_ARCHIVE);
+    Cvar_Get("r_useHBAOplus", "0", CVAR_ARCHIVE);
+    Cvar_Get("r_useDLSS", "0", CVAR_ARCHIVE);
+    Cvar_Get("oe_lantern", "0", CVAR_TEMP);
+    Cvar_Get("r_useFXAA", "0", CVAR_ARCHIVE);
+    Cvar_Get("oe_replaceSpritesWithModels", "1", CVAR_ARCHIVE);
 	Cvar_Get( "r_oe_remasteredlighting", "0", CVAR_ARCHIVE );
 	oe_hwFilter = Cvar_Get( "oe_hwFilter", "0", CVAR_ARCHIVE );
 	doom_hwFilter = Cvar_Get( "doom_hwFilter", "1", CVAR_ARCHIVE );
@@ -1298,11 +1516,20 @@ void CL_HwInit( void ) {
 	oe_freecamSpeed = Cvar_Get( "oe_freecamSpeed", "320", CVAR_ARCHIVE );
 	oe_freecamSensitivity = Cvar_Get( "oe_freecamSensitivity", "5", CVAR_ARCHIVE );	// also free movement's mouse
 	oe_moveMode = Cvar_Get( "oe_moveMode", "0", CVAR_ARCHIVE );
+	Cvar_Get( "doom_gameStyle", "0", CVAR_ARCHIVE );
 	oe_moveSpeed = Cvar_Get( "oe_moveSpeed", "192", CVAR_ARCHIVE );
 	oe_turnTime = Cvar_Get( "oe_turnTime", "500", CVAR_ARCHIVE );
 	// the games' scenes are polygons, a few thousand per frame (a DS map: up to about 30000 triangles)
 	Cvar_Get( "r_maxpolys", "65536", 0 );
 	Cvar_Get( "r_maxpolyverts", "196608", 0 );
+	// Old configs may keep Q3's small 600-poly/3000-vertex limits. Enforce
+	// enough room for captured RPG scenes before renderer initialization.
+	if ( Cvar_VariableIntegerValue( "r_maxpolys" ) < 16384 ) {
+		Cvar_Set( "r_maxpolys", "16384" );
+	}
+	if ( Cvar_VariableIntegerValue( "r_maxpolyverts" ) < 65536 ) {
+		Cvar_Set( "r_maxpolyverts", "65536" );
+	}
 	Cmd_AddCommand( "map", CL_Map_f );
 	Cmd_AddCommand( "devmap", CL_Devmap_f );
 	Cmd_AddCommand( "r_testbsp", CL_Devmap_f );	// the older name

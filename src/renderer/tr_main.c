@@ -390,7 +390,10 @@ static void R_SetFarClip( void )
 	// if not rendering the world (icons, menus, etc)
 	// set a 2k far clip plane
 	if ( tr.refdef.rdflags & RDF_NOWORLDMODEL ) {
-		tr.viewParms.zFar = 2048;
+		/* The RPG adapters submit a complete room as polygons without an
+		 * id Tech 3 worldmodel to supply visBounds. 2048 units clipped the
+		 * scene after only a few cells. */
+		tr.viewParms.zFar = ( tr.refdef.rdflags & RDF_OE_RPGSCENE ) ? 32768 : 2048;
 		return;
 	}
 

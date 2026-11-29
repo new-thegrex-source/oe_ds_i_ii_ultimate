@@ -1156,7 +1156,12 @@ void CL_KeyDownEvent( int key, unsigned time )
 		Console_Key( key );
 	} else if ( CL_UIKeyEvent( key, qtrue ) ) {
 		// the menus (oe.exe without fs_game), with the desktop's auto-repeat
-	} else if ( keys[key].repeats == 1 && CL_FreePlayKey( key, qtrue ) ) {
+	} else if (key == 'f' && !Q_stricmp(Cvar_VariableString("fs_game"), "oe2") &&
+               Cvar_VariableIntegerValue("r_dx12RTXActive") &&
+               Cvar_VariableIntegerValue("r_oeDarkMode") && Cvar_VariableIntegerValue("r_id4RayLighting")) {
+        if (keys[key].repeats == 1)
+            Cbuf_AddText("oe_lantern_toggle\n");
+    } else if ( keys[key].repeats == 1 && CL_FreePlayKey( key, qtrue ) ) {
 		// free movement: the left button acts
 	} else if ( CL_HwWorldViewActive() ) {
 		// oe_idtech3freecam: the keys fly the camera (CL_HwDrawWorldView reads them) and the phone

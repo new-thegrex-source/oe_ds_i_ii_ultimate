@@ -14,6 +14,7 @@
 #include "CAppContainer.h"
 #include "Canvas.h"
 #include "Game.h"
+#include "Render.h"
 #include "Input.h"
 #include "Sound.h"
 #include "TGLVert.h"
@@ -21,6 +22,7 @@
 
 extern "C" {
 #include "oe_vm.h"
+#include "oe_rpg_walk.h"
 }
 
 namespace {
@@ -31,8 +33,32 @@ constexpr int capacity = 64 * 1024 * 1024;
 bool useTinyGL = true;
 oeHwScene_t rpgScene;
 std::vector<oeHwQuad_t> rpgQuads;
+short rpgFlatTiles[2048];
 bool rpgSceneReady;
 bool rpgUploadedTextures[OE_HW_MAX_TEXTURES];
+int rpgMouseYaw64;
+oeRpgWalk_t walk;
+int walkFacing;
+int turnDeadline;
+bool timedStep;
+
+int WalkStep(void *context, int x, int y)
+{
+    auto *cv = static_cast<Canvas *>(context);
+    const int oldX = cv->destX, oldY = cv->destY;
+    cv->attemptMove(x, y);
+    if (cv->state != Canvas::ST_PLAYING)
+        return -1;
+    if (oldX == cv->destX && oldY == cv->destY)
+        return 0;
+    if (cv->destX != x || cv->destY != y)
+        return -1;
+    cv->viewX = x;
+    cv->viewY = y;
+    cv->finishMovement();
+    return cv->state == Canvas::ST_PLAYING && cv->destX == x && cv->destY == y ? 1 : -1;
+}
+int rpgMousePitch;
 std::unique_ptr<SDLGL> video;
 std::unique_ptr<ZipFile> archive;
 SDL_GLContext gameContext;
@@ -99,13 +125,36 @@ extern "C" void OeRpgCaptureBegin(int x, int y, int z, int angle, int vx, int vy
     rpgSceneReady = true;
 }
 
-extern "C" void OeRpgCaptureTexture(int texture, int width, int height,
+extern "C" int OeRpgStepCostsTurn(void)
+{
+    return !timedStep;
+}
+
+extern "C" int OeRpgWalkView(int *x, int *y, int *angle)
+{
+    auto *cv = CAppContainer::getInstance()->app->canvas;
+    if (!walk.valid || cv->state != Canvas::ST_PLAYING || cv->isZoomedIn ||
+        *x != walk.tileX * 16 + 8 || *y != walk.tileY * 16 + 8 ||
+        cv->destX != walk.tileX || cv->destY != walk.tileY)
+        return 0;
+    *x = static_cast<int>(walk.x * 16) + 8;
+    *y = static_cast<int>(walk.y * 16) + 8;
+    *angle = rpgMouseYaw64 >> 6;
+    return 1;
+}
+
+extern "C" int OeRpgLookPitch(void)
+{
+    return useTinyGL ? rpgMousePitch : 0;
+}
+
+extern "C" void OeRpgCaptureTexture(int texture, int width, int height, int dataSize, int paletteSize,
                                      const uint8_t *pixels, const uint16_t *palette,
                                      int transparent)
 {
     if (useTinyGL || texture <= 0 || texture >= OE_HW_MAX_TEXTURES ||
         rpgUploadedTextures[texture] || width <= 0 || height <= 0 ||
-        width > 256 || height > 256 || !pixels || !palette)
+        width > 512 || height > 512 || dataSize < width * height || !pixels || !palette || paletteSize <= 0)
         return;
     oeHwTexture_t desc{};
     desc.id = texture;
@@ -116,7 +165,10 @@ extern "C" void OeRpgCaptureTexture(int texture, int width, int height,
     std::vector<uint8_t> mask(static_cast<size_t>(width) * height);
     for (size_t i = 0; i < mask.size(); ++i)
         mask[i] = pixels[i] != transparent;
-    trap_HwTexture(&desc, pixels, mask.data(), palette);
+    uint16_t paletteCopy[256] = {};
+    std::memcpy(paletteCopy, palette,
+                static_cast<size_t>(paletteSize < 256 ? paletteSize : 256) * sizeof(paletteCopy[0]));
+    trap_HwTexture(&desc, pixels, mask.data(), paletteCopy);
     rpgUploadedTextures[texture] = true;
 }
 
@@ -152,7 +204,7 @@ extern "C" void OeRpgCaptureSubmit(const unsigned short *pixels)
     if (useTinyGL || !rpgSceneReady || !pixels)
         return;
     rpgScene.numQuads = static_cast<int>(rpgQuads.size());
-    trap_HwScene(&rpgScene, rpgQuads.data(), nullptr,
+    trap_HwScene(&rpgScene, rpgQuads.data(), rpgFlatTiles,
                  pixels + rpgScene.rect[1] * width + rpgScene.rect[0]);
 }
 
@@ -271,7 +323,11 @@ int Start()
 {
     ScopedContext engineContext;
     std::memset(rpgUploadedTextures, 0, sizeof(rpgUploadedTextures));
+    std::memset(rpgFlatTiles, 0, sizeof(rpgFlatTiles));
     rpgSceneReady = false;
+    walk.valid = turnDeadline = 0;
+    rpgMouseYaw64 = 0;
+    rpgMousePitch = 0;
     video = std::make_unique<SDLGL>();
     if (!video->Initialize())
         throw std::runtime_error(SDL_GetError());
@@ -296,6 +352,7 @@ int Frame()
     if (!ready)
         return 1;
     auto *container = CAppContainer::getInstance();
+    auto *app = container->app;
     {
         ScopedContext engineContext;
         if (SDL_GL_MakeCurrent(video->window, gameContext) != 0)
@@ -313,6 +370,51 @@ int Frame()
         const int now = trap_Milliseconds();
         const int elapsed = now - previousTick;
         previousTick = now;
+        auto *cv = app ? app->canvas : nullptr;
+        if (cv && cv->state == Canvas::ST_PLAYING) {
+            oeFreeMove_t move{};
+            const int mode = trap_FreeMove(&move);
+            if (mode > OE_MOVE_TURNS && !cv->isZoomedIn && !cv->renderOnly &&
+                !cv->knockbackDist && cv->viewX == cv->destX &&
+                cv->viewY == cv->destY && cv->viewAngle == cv->destAngle) {
+                if (!walk.valid || cv->destAngle != walkFacing ||
+                    walk.tileX != cv->destX || walk.tileY != cv->destY)
+                    rpgMouseYaw64 = (cv->destAngle & 1023) << 6;
+                rpgMouseYaw64 = (rpgMouseYaw64 + move.yaw) & 0xffff;
+                rpgMousePitch = move.pitch;
+                const int angle = rpgMouseYaw64 >> 6;
+                walkFacing = (angle + 128) & 768;
+                if (cv->destAngle != walkFacing) {
+                    cv->viewAngle = cv->destAngle = walkFacing;
+                    cv->finishRotation(false);
+                }
+                const bool busy = cv->numEvents || app->game->monstersTurn ||
+                    app->game->activeSprites || app->game->animatingEffects;
+                if (busy)
+                    move.forward = move.side = 0;
+                timedStep = mode == OE_MOVE_TIMER;
+                if (cv->state == Canvas::ST_PLAYING)
+                    OE_RpgWalk(&walk, &move, cv->destX, cv->destY,
+                        app->render->sinTable[angle], app->render->sinTable[(angle + 256) & 1023],
+                        elapsed > 0 ? elapsed : 0, WalkStep, cv);
+                timedStep = false;
+                if (mode != OE_MOVE_TIMER || busy || !walk.valid) {
+                    turnDeadline = 0;
+                } else if (!turnDeadline) {
+                    turnDeadline = now + move.turnMs;
+                } else if (now >= turnDeadline && !app->game->monstersTurn) {
+                    app->game->touchTile(cv->destX, cv->destY, false);
+                    app->game->advanceTurn();
+                    turnDeadline = now + move.turnMs;
+                }
+            } else {
+                walk.valid = 0;
+                rpgMousePitch = turnDeadline = 0;
+            }
+        } else {
+            walk.valid = 0;
+            rpgMousePitch = turnDeadline = 0;
+        }
         rpgSceneReady = false;
         container->DoLoop(elapsed < 0 ? frameMs : elapsed > 125 ? 125 : elapsed);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -360,6 +462,12 @@ extern "C" __declspec(dllexport) intptr_t vmMain(int command, int arg0, int arg1
                                                  int, int, int, int, int, int, int, int)
 {
     try {
+        if (command == OE_GAME_VIDEO_RESTART) {
+            useTinyGL = arg0 != 0;
+            std::memset(rpgUploadedTextures, 0, sizeof(rpgUploadedTextures));
+            rpgSceneReady = false;
+            return 0;
+        }
         if (command == OE_GAME_INFO && arg0 == OE_INFO_RPG_COMPAT_SCREEN) {
             char value[16] = "1";
             trap_Cvar_VariableStringBuffer("d2wolf_useTinyGL", value, sizeof(value));

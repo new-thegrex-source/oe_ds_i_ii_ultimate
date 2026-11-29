@@ -77,6 +77,8 @@ const char	*OE_ResOverride( int resId );		/* a file for a non-image resource, or
  * too small only *w / *h are set. scale: the screen's device pixels per game pixel */
 qboolean	OE_ResImage( int resId, int scale, unsigned short *out, int maxPixels, int *w, int *h );
 const char	*OE_TexelOverride( int source );	/* oeHwTexture_t.source -> an image file, or NULL */
+const char	*OE_SpriteModelOverride( int source );
+void		OE_RegisterSpriteModelOverrides( qhandle_t (*registerModel)(const char *) );
 int OE_HdSprite(const oeHdSprite_t *cmd,unsigned short *dst);
 qboolean CL_HwGpuSprite(const oeHdSprite_t *cmd,unsigned short *dst,const byte *rgba,int width,int height);
 void CL_HwSpriteBarrier(void);
@@ -134,6 +136,8 @@ void		OE_Init( void );			/* cvars and commands */
 void		OE_Shutdown( void );
 qboolean	OE_StartGame( void );		/* for the current fs_game; qfalse (and a message) if it cannot */
 void		OE_StopGame( void );
+void		OE_VidRestart( void );
+qboolean	OE_RpgHardwareActive( void );
 qboolean	OE_GameRunning( void );
 const oeGameDesc_t *OE_CurrentGame( void );
 void		OE_Frame( void );			/* runs due ticks, key repeat, QA scripts */

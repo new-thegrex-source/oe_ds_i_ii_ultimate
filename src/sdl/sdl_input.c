@@ -408,8 +408,8 @@ IN_GetUIMousePosition
 */
 static void IN_GetUIMousePosition( int *x, int *y )
 {
-	*x = glConfig.vidWidth / 2;
-	*y = glConfig.vidHeight / 2;
+	*x = cls.glconfig.vidWidth / 2;
+	*y = cls.glconfig.vidHeight / 2;
 }
 
 /*
@@ -428,8 +428,8 @@ static void IN_SetUIMousePosition( int x, int y )
 	}
 	if( w > 0 && h > 0 )
 	{
-		x = x * glConfig.vidWidth / w;
-		y = y * glConfig.vidHeight / h;
+		x = x * cls.glconfig.vidWidth / w;
+		y = y * cls.glconfig.vidHeight / h;
 	}
 	CL_UIMousePosition( x, y );
 }

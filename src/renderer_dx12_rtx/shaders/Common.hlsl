@@ -32,6 +32,7 @@ struct STriVertex
 	float4 vtinfo;
 	float4 tangent;
 	float4 binormal;
+	float4 materialTile;
 };
 
 struct SInstanceProperties

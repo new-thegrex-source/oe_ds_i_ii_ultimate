@@ -4,6 +4,9 @@ struct ShadowHitInfo
 {
 	bool isHit;
 	float4 vertinfo;
+	uint vertexBase;
+	uint instance;
+	float2 baryUV;
 };
 
 struct sceneLightInfo_t
@@ -21,7 +24,7 @@ register( b0 )
 	float4 timeViewOrg;
 	float4 skyInfo;
 	float4 fogInfo;
-	float4 notUsed1;
+	float4 id4Lighting;
 	float4x4 projection;
 	float4x4 viewI;
 	float4x4 projectionI;
@@ -163,6 +166,79 @@ bool IsLightShadowed( float3 worldOrigin, float3 lightDir, float distance, float
 
 	float world_dist = length( shadowPayload.vertinfo.xyz - worldOrigin );
 	return world_dist < distance - 2;
+}
+
+ShadowHitInfo TraceId4Visibility(float3 origin, float3 direction, float distance)
+{
+	RayDesc ray;
+	ray.Origin = origin;
+	ray.Direction = direction;
+	ray.TMin = 0.01;
+	ray.TMax = distance;
+	ShadowHitInfo hit = (ShadowHitInfo)0;
+	TraceRay(SceneBVH, RAY_FLAG_CULL_NON_OPAQUE, 0x80, 1, 0, 1, ray, hit);
+	return hit;
+}
+
+// Estimate outgoing diffuse radiance at the secondary hit. Evaluate the
+// strongest incident lamp and check the segment back to it for occlusion.
+float3 Id4DiffuseBounce(ShadowHitInfo hit, float3 incoming)
+{
+    uint index = BInstanceProperties[hit.instance].startVertex + hit.vertexBase;
+    STriVertex a = BTriVertex[index], b = BTriVertex[index+1], c = BTriVertex[index+2];
+    if (a.vtinfo.x < 0) return 0;
+    float3 n = normalize(a.normal);
+    if (dot(n,incoming)>0) n = -n;
+    float3 origin = hit.vertinfo.xyz + n*0.5;
+    float best = 0, bestDistance = 0;
+    float3 energy = 0, direction = 0;
+    for (int i=0; i<120; ++i) {
+        float radius = lightInfo[i].origin_radius.w;
+        float3 delta = lightInfo[i].origin_radius.xyz-origin;
+        float d2 = dot(delta,delta);
+        if (radius<=0 || d2>=radius*radius || d2<0.001) continue;
+        float dist = sqrt(d2);
+        float3 l = delta/dist;
+        float q = d2/(radius*radius);
+        float window = 1-q*q;
+        float3 incident = lightInfo[i].light_color.rgb *
+            (saturate(dot(n,l))*1024*window*window/(d2+256));
+        float strength = dot(incident,float3(0.2126,0.7152,0.0722));
+        if (strength>best) {
+            best=strength; energy=incident; direction=l; bestDistance=dist;
+        }
+    }
+    if (best<=0) return 0;
+    if (TraceId4Visibility(origin,direction,bestDistance-0.01).isHit) return 0;
+    float2 uv = a.st.xy + hit.baryUV.x*(b.st.xy-a.st.xy) + hit.baryUV.y*(c.st.xy-a.st.xy);
+    float3 albedo = MegaTexture.Load(int3(a.vtinfo.xy+frac(uv)*a.vtinfo.zw,0)).rgb;
+    return energy*pow(saturate(albedo),2.2);
+}
+
+// Cosine hemisphere and distance weighting adapted from neuralDOOM
+// neo/shaders/rt/ambient_occlusion.cs.hlsl (GPL-3.0-or-later).
+float Id4AmbientVisibility(float3 position, float3 normal, uint sampleCount, bool sampleBounce, out float3 indirect)
+{
+	const float radius = 64.0;
+
+	const float3 up = abs(normal.z) < 0.9 ? float3(0, 0, 1) : float3(0, 1, 0);
+	const float3 tangent = normalize(cross(up, normal));
+	const float3 bitangent = cross(normal, tangent);
+	float blocked = 0.0;
+    indirect = 0;
+	for (uint i = 0; i < sampleCount; ++i)
+	{
+		float r = sqrt((i + 0.5) / sampleCount);
+		float phi = i * 2.39996323;
+		const float3 origin = position + normal * 0.5;
+		const float3 direction = tangent * (r * cos(phi)) + bitangent * (r * sin(phi)) + normal * sqrt(1 - r * r);
+		ShadowHitInfo hit = TraceId4Visibility(origin, direction, 192.0);
+		if (hit.isHit) {
+            if (sampleBounce) indirect += Id4DiffuseBounce(hit,direction) / sampleCount;
+            blocked += 1.0 - saturate(length(hit.vertinfo.xyz - origin) / radius);
+        }
+	}
+	return saturate(1.0 - 0.8 * blocked / sampleCount);
 }
 
 float3 FireSecondRay( float3 worldOrigin, float distance, float3 normal )
@@ -354,6 +430,41 @@ int sideOfPlane( float3 p, float3 pc, float3 pn )
 	}
 }
 
+// Intersect the view ray with a shallow height field inside this atlas tile.
+float2 Id4ParallaxUV(STriVertex a, STriVertex b, STriVertex c, float2 uv, float3 ray,
+    int layers, float depthScale)
+{
+    float3 ab=b.vertex-a.vertex, ac=c.vertex-a.vertex;
+    float3 face=cross(ab,ac);
+    float area=length(face);
+    if (area<1e-5) return uv;
+    float3 normal=face/area;
+    ray = normalize(ray);
+    float incidence=abs(dot(ray,normal));
+    float reliefFade = smoothstep(0.12, 0.35, incidence);
+    if (reliefFade <= 0) return uv;
+    float2 rayUV=(dot(ray,cross(ac,normal))*(b.st.xy-a.st.xy)
+                 +dot(ray,cross(normal,ab))*(c.st.xy-a.st.xy))/area;
+    float2 span=clamp(rayUV*(depthScale/max(incidence,0.2)), -0.06, 0.06) * reliefFade;
+    // Stay within the current repeat to avoid borrowing relief from the far
+    // edge of the adjacent wall tile at a seam.
+    float2 fraction = frac(uv);
+    span = clamp(span, -fraction, max(0, 0.99999-fraction));
+    float previous=0;
+    for (int i=0;i<=layers;++i) {
+        float depth=float(i)/layers;
+        float2 sampleUV=uv+span*depth;
+        float height=MegaTexture.Load(int3(a.binormal.xy+frac(sampleUV)*a.binormal.zw,0)).r;
+        float gap=1-height-depth;
+        if (gap<=0) {
+            float residual=(i>0) ? saturate(-gap/max(previous-gap,0.00001))/layers : 0;
+            return uv+span*(depth-residual);
+        }
+        previous=gap;
+    }
+    return uv+span;
+}
+
 [shader( "closesthit" )]
 void ClosestHit( inout HitInfo payload, Attributes attrib )
 {
@@ -371,44 +482,42 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 	float3 debug = float3( 1, 1, 1 );
 	float3 hitNormalMap = float3( 1, 1, 1 );
 
-	if( BTriVertex[vertId + 0].vtinfo.x != -1 )
-	{
-		float u = 0, v = 0;
-		for( int i = 0; i < 3; i++ )
-		{
-			u += BTriVertex[vertId + i].st.x * barycentrics[i];
-			v += BTriVertex[vertId + i].st.y * barycentrics[i];
-		}
+    STriVertex first=BTriVertex[vertId], second=BTriVertex[vertId+1], third=BTriVertex[vertId+2];
+    float2 surfaceUV=first.st.xy*barycentrics.x+second.st.xy*barycentrics.y+third.st.xy*barycentrics.z;
+    const float material = id4Lighting.x != 0 ? floor(first.st.z) : first.st.z;
+    const float finish = frac(first.st.z);
+    const bool dryFloor = finish == 0.75;
+    const bool bandedStone = finish == 0.875;
+    const int quality = (int)id4Lighting.w;
+    const uint lightSamples = quality >= 4 ? 6 : (quality >= 2 ? (uint)quality : 1);
+    const uint ambientSamples = quality >= 4 ? 8 : (quality >= 2 ? (1u << (quality - 1)) : (uint)quality);
+    const int parallaxLayers = quality == 4 ? 40 : (quality == 3 ? 24 : (quality == 2 ? 12 : 0));
+    if (id4Lighting.x != 0 && parallaxLayers > 0 && (material == -5 || material == -6))
+        surfaceUV = Id4ParallaxUV(first, second, third, surfaceUV, WorldRayDirection(),
+            parallaxLayers, bandedStone ? 0.8 : 2.0);
+    float2 wrappedUV=frac(surfaceUV);
+    hitColor=first.vtinfo.x!=-1 ? MegaTexture.Load(int3(first.vtinfo.xy+wrappedUV*first.vtinfo.zw,0)).rgb : float3(wrappedUV,0);
 
-		u = frac( u ) / 16384;
-		v = frac( v ) / 16384;
-
-		u = u * BTriVertex[vertId + 0].vtinfo.z;
-		v = v * BTriVertex[vertId + 0].vtinfo.w;
-
-		u = u + ( BTriVertex[vertId + 0].vtinfo.x / 16384 );
-		v = v + ( BTriVertex[vertId + 0].vtinfo.y / 16384 );
-
-
-		//u *= BTriVertex[vertId + 0].vtinfo.z + (BTriVertex[vertId + 0].vtinfo.x / 16384);
-		//v *= BTriVertex[vertId + 0].vtinfo.w + (BTriVertex[vertId + 0].vtinfo.y / 16384);
-		//hitColor = float3(u, v, 0);
-		hitColor = MegaTexture.Load( int3( u * 16384, v * 16384, 0 ) ).rgb; //normalize(BTriVertex[vertId + 0].vertex) * 4;
-//	  hitNormalMap = MegaTextureNormal.Load(int3(u * 16384, v * 16384, 0)).rgb * 2.0 - 1.0;
-	}
-	else
-	{
-		float u = 0, v = 0;
-		for( int i = 0; i < 3; i++ )
-		{
-			u += BTriVertex[vertId + i].st.x * barycentrics[i];
-			v += BTriVertex[vertId + i].st.y * barycentrics[i];
-		}
-
-		u = frac( u );
-		v = frac( v );
-		hitColor = float3( u, v, 0 );
-	}
+    const bool hasMaterialMaps = id4Lighting.x != 0 && all(first.materialTile.zw > 0);
+    float alpha2 = finish == 0.25 ? 0.11 : (bandedStone ? 0.36 : (finish == 0.50 ? 0.16 : 0.24));
+    float metalness = 0;
+    float3 specularF0 = 0.04;
+    float ambientOcclusion = 1;
+    const float3 linearAlbedo = pow(saturate(hitColor), 2.2);
+    if (hasMaterialMaps) {
+        const int2 texel = int2(first.materialTile.xy) +
+            min(int2(wrappedUV * first.materialTile.zw), int2(first.materialTile.zw) - 1);
+        const float4 maps = MegaTexture.Load(int3(texel, 0));
+        const float roughness = clamp(maps.r, 0.30, 1.0);
+        const float alpha = roughness * roughness;
+        alpha2 = alpha * alpha;
+        metalness = maps.g;
+        // Specular intensity scales the dielectric F0 and the metal's reflectance.
+        // Keep the weathered metal's tint while allowing for the dark baked diffuse.
+        const float3 metalTint = lerp(1.0, hitColor / max(0.05, max(hitColor.r, max(hitColor.g, hitColor.b))), 0.35);
+        specularF0 = lerp(maps.b * 0.16, metalTint * lerp(0.35, 0.75, maps.b), metalness);
+        ambientOcclusion = maps.a;
+    }
 
 	float3 vnormal = float3( 0, 0, 0 );
 	for( int i = 0; i < 3; i++ )
@@ -434,10 +543,26 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 		vbinormal.z += BTriVertex[vertId + i].binormal.z * barycentrics[i];
 	}
 
-	float3 normal = normalize( vnormal );
+    const bool modelHit = id4Lighting.x != 0 && InstanceID() != 0;
+    float3 geometricNormal = 0;
+    if (modelHit) {
+        const float3x3 objectToWorld = (float3x3)ObjectToWorld3x4();
+        const float3 edge1 = mul(objectToWorld, second.vertex - first.vertex);
+        const float3 edge2 = mul(objectToWorld, third.vertex - first.vertex);
+        geometricNormal = normalize(cross(edge1, edge2));
+        if (dot(geometricNormal, WorldRayDirection()) > 0)
+            geometricNormal = -geometricNormal;
+
+        vnormal = mul(vnormal, (float3x3)WorldToObject3x4());
+        if (dot(vnormal, vnormal) <= 1e-8)
+            vnormal = geometricNormal;
+        else if (dot(vnormal, geometricNormal) < 0)
+            vnormal = -vnormal;
+    }
+    float3 normal = normalize( vnormal );
 	float3 orig_normal = normalize( vnormal );
 	bool isBackFacing = dot( normal, WorldRayDirection() ) > 0.f;
-	if( isBackFacing )
+	if( isBackFacing && !modelHit )
 	{
 		normal = -normal;
 	}
@@ -445,6 +570,25 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 	float3 tangent = normalize( vtangent );
 	float3 binormal = normalize( vbinormal );
 
+    float3 shadingNormal = normal;
+    if (material == -4 || material == -5) {
+        STriVertex a=BTriVertex[vertId], b=BTriVertex[vertId+1], c=BTriVertex[vertId+2];
+        float2 uv=wrappedUV;
+        float3 n=MegaTexture.Load(int3(a.tangent.xy + uv*a.tangent.zw,0)).rgb*2-1;
+        n.xy *= bandedStone ? 0.38 : 0.70; // Preserve joints without exaggerating fine stone grain.
+        float2 ab=b.st.xy-a.st.xy, ac=c.st.xy-a.st.xy;
+        float det=ab.x*ac.y-ab.y*ac.x;
+        if (abs(det)>1e-8) {
+            float3 t=((b.vertex-a.vertex)*ac.y-(c.vertex-a.vertex)*ab.y)/det;
+            t-=normal*dot(t,normal);
+            if (dot(t,t)>1e-8 && dot(n,n)>1e-8) {
+                t=normalize(t);
+                float3 bitangent=cross(normal,t);
+                float3 dv=((c.vertex-a.vertex)*ab.x-(b.vertex-a.vertex)*ac.x)/det;
+                shadingNormal=normalize(t*n.x+bitangent*sign(dot(bitangent,dv))*n.y+normal*n.z);
+            }
+        }
+    }
 	// 2 is emissive
 	float spec_contrib = 0.0;
 	float emissive = 1;
@@ -460,6 +604,66 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 
 			if( lightInfo[i].origin_radius.w > 0 ) // point lights
 			{
+				if (id4Lighting.x != 0)
+				{
+                    // Offset model rays along the actual triangle, including on smooth curved surfaces.
+                    const float3 origin = modelHit ? worldOrigin + geometricNormal * 0.05
+                                                   : worldOrigin + normal * 0.5;
+					float3 toLight = lightInfo[i].origin_radius.xyz - origin;
+                    // Wall fixtures in BREW can lie directly in the receiving plane.
+                    float separation = dot(toLight,normal);
+                    if (!modelHit && !bandedStone && id4Lighting.z == 0 && abs(normal.z)<0.1 && abs(separation)<6)
+                        toLight += normal*(8-separation);
+					const float distance = length(toLight);
+					const float radius = lightInfo[i].origin_radius.w;
+					if (distance <= 0.02 || distance >= radius)
+						continue;
+					// Sample a small luminous disk facing the receiver. Fixed quadrature
+                    // keeps stationary penumbrae stable without a history buffer.
+                    const float3 axis = toLight / distance;
+                    const float3 basis = abs(axis.z) < 0.9 ? float3(0,0,1) : float3(0,1,0);
+                    const float emitterRadius = min(4.0, radius * 0.025);
+                    const float3 u = normalize(cross(axis, basis)) * emitterRadius;
+                    const float3 v = cross(axis, u);
+                    const float3 eye = -WorldRayDirection();
+                    const float nv = max(0.001, dot(shadingNormal, eye));
+                    const float range = distance / radius;
+                    const float cutoff = saturate(1.0 - range*range*range*range);
+                    // Legacy light power is calibrated per 64-unit game tile.
+                    const float3 energy = lightInfo[i].light_color.rgb *
+                        (1024.0 * cutoff * cutoff / (distance*distance + 256.0)) / lightSamples;
+                    for (uint sampleIndex = 0; sampleIndex < lightSamples; ++sampleIndex) {
+                        float3 offset = 0;
+                        if (lightSamples > 1) {
+                            const float angle = (6.2831853 / lightSamples) * sampleIndex;
+                            offset = cos(angle) * u + sin(angle) * v;
+                        }
+                        float3 path = toLight + offset;
+                        float len = length(path);
+                        if (len <= 0.03) continue;
+                        float3 l = path / len;
+                        float nl = saturate(dot(shadingNormal,l));
+                        if (modelHit)
+                            nl *= smoothstep(0.0, 0.12, dot(geometricNormal, l));
+                        if (nl <= 0) continue;
+                        if (TraceId4Visibility(origin,l,len-0.02).isHit) continue;
+                        ndotl += energy * nl;
+                        // Dry floors retain diffuse lamp lighting without a specular lobe.
+                        if (dryFloor) continue;
+                        // GGX with distinct finishes for finished wood and worked masonry.
+                        float3 h = (l+eye) * rsqrt(max(dot(l+eye,l+eye),1e-6));
+                        float nh = saturate(dot(shadingNormal,h));
+                        float vh = saturate(dot(eye,h));
+                        float d = 1.0 + nh*nh*(alpha2-1.0);
+                        float visibility = 0.5 / max(0.001,
+                            nl*sqrt(alpha2+(1-alpha2)*nv*nv) +
+                            nv*sqrt(alpha2+(1-alpha2)*nl*nl));
+                        const float3 fresnel = specularF0 + (1.0 - specularF0) * pow(1.0 - vh, 5.0);
+                        spec_lit += energy * nl * visibility * alpha2 / (d*d) *
+                            fresnel * (bandedStone && !hasMaterialMaps ? 0.30 : 1.0);
+                    }
+                    continue;
+				}
 				float3 lightPos = ( lightInfo[i].origin_radius.xyz );
 				float3 centerLightDir = lightPos - worldOrigin;
 				float3 shadowLightDir = ( worldOrigin + ( normal * 5 ) ) - lightPos;
@@ -547,7 +751,22 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 				}
 			}
 		}
-		ndotl += 0.05;
+		if (id4Lighting.x != 0 && (!modelHit || id4Lighting.y != 0) && dot(vnormal, vnormal) > 1e-8)
+        {
+            float3 indirect = 0;
+            float visibility = 1;
+            if (!modelHit && ambientSamples != 0)
+                visibility = Id4AmbientVisibility(worldOrigin, normal, ambientSamples,
+                    !dryFloor && !bandedStone && quality >= 2, indirect);
+            float ambient = (0.05 + 0.10 * saturate(dot(shadingNormal, normalize(float3(-0.45, 0.35, 0.82))))) * visibility;
+            float fill = ambient * (id4Lighting.y != 0 ? 0.03 : 1.0);
+            // Replace sparse directional bounce on the banded stone with a neutral fill.
+            if (dryFloor) fill = max(fill, 0.04 * visibility);
+            else if (bandedStone) fill = max(fill, 0.018 * visibility);
+            ndotl += (fill + indirect) * ambientOcclusion;
+        }
+		else
+			ndotl += 0.05;
 	}
 	else
 	{
@@ -555,7 +774,7 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 		emissive = 1;
 	}
 
-	if( BTriVertex[vertId + 0].st.z >= 0 )
+	if( id4Lighting.x == 0 && BTriVertex[vertId + 0].st.z >= 0 )
 	{
 		for( int i = 4; i < 9; i++ )
 		{
@@ -595,12 +814,19 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 	//ndotl = max(ndotl, 0.1);
 	//ndotl *= float3(227.0 / 255.0, 107.0 / 255.0, 0.0);
 
+    if (id4Lighting.x != 0) {
+        float3 linearColor = linearAlbedo * ndotl * (1.0 - 0.88 * metalness) + spec_lit;
+        float luminance = dot(linearColor,float3(0.2126,0.7152,0.0722));
+        hitColor = pow(saturate(linearColor / (1.0 + luminance)),1.0/2.2);
+        ndotl = 1.0;
+    }
 	payload.colorAndDistance += float4( hitColor, 1.0 ); //float4(hitColor * ndotl * debug, RayTCurrent());
-	payload.lightColor += float4( ndotl, BTriVertex[vertId + 0].st.z );
+	payload.lightColor += float4( ndotl, material );
 	payload.worldOrigin.xyz = worldOrigin.xyz;
 	payload.worldOrigin.w = spec_contrib;
 
 	payload.worldNormal.x = normal.x;
 	payload.worldNormal.y = normal.y;
 	payload.worldNormal.z = normal.z;
+    payload.worldNormal.w = InstanceID() != 0 ? 1.0 : 0.0;
 }

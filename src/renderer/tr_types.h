@@ -53,9 +53,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define RDF_NOWORLDMODEL	0x0001		// used for player configuration screen
 
 // oe-client: refexport_t.UploadImageEx flags
+#define RDF_OE_RPGSCENE	0x0008		// full-scale polygon scene from Doom II RPG / Wolf RPG
 #define IMGFLAG_NEAREST		0x0001		// blocky texels when magnified
 #define IMGFLAG_REPEAT		0x0002		// tiling texture (else clamped to the edge)
 #define IMGFLAG_MIPMAP		0x0004
+#define RDF_OE2_LIVE_LIGHTS 0x0020
+#define RDF_OE2_LOW_CEILING 0x0010   // BREW scene ceiling at one tile
 #define RDF_HYPERSPACE		0x0004		// teleportation effect
 
 typedef struct {

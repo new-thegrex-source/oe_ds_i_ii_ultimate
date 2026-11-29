@@ -1383,10 +1383,14 @@ boolean Game_performDoorEvent(Game_t* game, int codeId, int arg1, int flags)
 void Game_deleteSaveFiles(Game_t* game)
 {
 	printf("Removing saved state...\n");
+#ifdef OE_ENGINE_PORT
+	DoomPort_DeleteSaveFiles();
+#else
 	remove("Config");
 	remove("Player");
 	remove("Player2");
 	remove("World");
+#endif
 }
 
 void Game_remove(Game_t* game, Entity_t* entity)

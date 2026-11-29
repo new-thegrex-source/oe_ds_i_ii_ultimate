@@ -2,6 +2,7 @@
 //
 
 #include "d3d12_local.h"
+#include "../dxrt_id4_proc.h"
 #include "../math/vectormath.h"
 
 #define MAX_DRAW_LIGHTS	 120
@@ -241,6 +242,7 @@ int lightSort( const void* a, const void* b )
 void GL_BuildLightList( float x, float y, float z )
 {
 	int numVisLights = 0;
+	const bool id4Lighting = DXRT_IdTech4LightingActive();
 
 	if( sceneLights == NULL )
 	{
@@ -301,6 +303,12 @@ void GL_BuildLightList( float x, float y, float z )
 		sceneLights[numVisLights].light_color[2] = ent->light_color[2];
 		sceneLights[numVisLights].light_color[3] = ent->attenuation;
 		//}
+
+		if (id4Lighting) {
+			for (int channel = 0; channel < 3; ++channel)
+				sceneLights[numVisLights].light_color[channel] = ent->light_color[channel];
+			sceneLights[numVisLights].light_color[3] = ent->attenuation;
+		}
 
 		sceneLights[numVisLights].light_clamp[0] = ent->light_clamp[0];
 		sceneLights[numVisLights].light_clamp[1] = ent->light_clamp[1];

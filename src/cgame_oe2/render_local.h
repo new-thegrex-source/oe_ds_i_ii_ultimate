@@ -45,6 +45,7 @@ typedef struct SpanDrawer {
 #define LINE_HIDDEN       0x40000
 #define LINE_MIRROR       0x100000
 #define LINE_NO_DEPTH     0x200000
+#define LINE_SCRIPT_DOOR  0x08000000u /* moves through event bytecode */
 #define LINE_OCCLUDER     0x20000000   /* occluder pass: only mark columns */
 
 /* ---- ARM-exact integer helpers ---- */
@@ -86,6 +87,7 @@ void Render_syncScreenDib(Render *r);
 
 /* render_hw.c: the frame reported for the GPU (cgame_common/oe_hw.h) */
 void RenderHw_resetTextures(Render *render);
+void Render_prepareSpriteLights(const Render *render);
 void RenderHw_beginFrame(Render *render);
 void RenderHw_line(Render *render, const Line *line);
 void RenderHw_billboard(Render *render, int x, int y, int left, int right, int u1, int u2);

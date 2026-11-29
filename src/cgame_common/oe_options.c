@@ -18,23 +18,51 @@
  *               turn per step), Real time (free movement, timed turns)
  */
 #include "oe_vm.h"
+#include "moddata.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { OPT_HUD, OPT_SOFTKEYS, OPT_RESOLUTION, OPT_DISPLAY, OPT_FULLSCREEN, OPT_APPLY, OPT_MOVEMENT, OPT_JOYSTICK, OPT_GAMEPAD_REMAP, OPT_REMASTERED_LIGHTING, OPT_COUNT };
+enum { OPT_HUD, OPT_SOFTKEYS, OPT_RESOLUTION, OPT_DISPLAY, OPT_FULLSCREEN, OPT_APPLY, OPT_MOVEMENT, OPT_JOYSTICK, OPT_GAMEPAD_REMAP, OPT_REMASTERED_LIGHTING, OPT_VIDEO, OPT_ANTIALIAS, OPT_RTX_LIGHTING, OPT_RTX_QUALITY, OPT_SPRITE_MODELS, OPT_HBAO, OPT_COUNT };
+enum { AA_OFF, AA_FXAA, AA_DLSS };
 
 static int hudAtStart = -1;		/* oe_hudScale when the game laid out its screen */
 static int softkeysAtStart = -1;	/* oe_softkeyBar then */
 static int rows[OPT_COUNT];		/* the rows shown: OPT_* */
 static int numRows;
+static int videoPage;
+static const char *const rtxQualityLabels[] = { "Low", "Medium", "High", "Ultra" };
+static const char *const rtxQualityKeys[] = { "ui.rtx.low", "ui.rtx.medium", "ui.rtx.high", "ui.rtx.ultra" };
+void Options_videoPage(int active) { videoPage = active; }
+
+static int isVideoRow(int row)
+{
+    return row == OPT_HUD || row == OPT_SOFTKEYS ||
+           (row >= OPT_RESOLUTION && row <= OPT_APPLY) ||
+           row == OPT_REMASTERED_LIGHTING || row == OPT_ANTIALIAS ||
+           row == OPT_RTX_LIGHTING || row == OPT_RTX_QUALITY ||
+           row == OPT_SPRITE_MODELS || row == OPT_HBAO;
+}
 
 static int cvarInt(const char *name)
 {
 	char buf[32];
 	trap_Cvar_VariableStringBuffer(name, buf, sizeof(buf));
 	return atoi(buf);
+}
+
+static int rtxQuality(void)
+{
+    int quality = cvarInt("r_oeRTXLightingQuality");
+    return quality >= 1 && quality <= 4 ? quality : 3;
+}
+
+static int antialiasMode(int hasDlss)
+{
+    if (hasDlss && cvarInt("r_useDLSS"))
+        return AA_DLSS;
+    return cvarInt("r_useFXAA") ? AA_FXAA : AA_OFF;
 }
 
 static void cvarSetInt(const char *name, int v)
@@ -60,12 +88,22 @@ int Options_count(void)
 		hudAtStart = cvarInt("oe_hudScale");
 	Options_softkeyBar();
 	trap_Cvar_VariableStringBuffer("fs_game", game, sizeof(game));
-	numRows = 0;
+    const int oe2 = !strcmp(game, "oe2");
+    const int dx12 = oe2 && cvarInt("r_dx12RTXActive");
+    numRows = 0;
 	for (i = 0; i < OPT_COUNT; i++) {
-		if (i == OPT_DISPLAY && cvarInt("r_numDisplays") < 2)
+        if (oe2 && (videoPage ? !isVideoRow(i) : isVideoRow(i)))
+            continue;
+        if (!oe2 && (i == OPT_VIDEO || i == OPT_SPRITE_MODELS))
+            continue;
+        if ((i == OPT_RTX_LIGHTING || i == OPT_RTX_QUALITY || i == OPT_HBAO) && !dx12)
+            continue;
+        if (i == OPT_RTX_QUALITY && !cvarInt("r_oeDarkMode"))
+            continue;
+        if (i == OPT_DISPLAY && cvarInt("r_numDisplays") < 2)
 			continue;
 		/* Remastered emitter metadata currently matches OE2's BREW sprites only. */
-		if (i == OPT_REMASTERED_LIGHTING && strcmp(game, "oe2"))
+		if (i == OPT_REMASTERED_LIGHTING && (!oe2 || dx12))
 			continue;
 		rows[numRows++] = i;
 	}
@@ -79,7 +117,7 @@ static int rowId(int i)
 	return i >= 0 && i < numRows ? rows[i] : -1;
 }
 
-/* row i: its label (24 bytes) and value (14 bytes) */
+/* row i: its label and value. OE2 supplies 32 and 16 bytes, respectively. */
 void Options_row(int i, char *label, char *value)
 {
 	int v;
@@ -125,7 +163,37 @@ void Options_row(int i, char *label, char *value)
 	case OPT_APPLY:
 		strcpy(label, "Apply video");
 		break;
-	case OPT_MOVEMENT:
+	case OPT_VIDEO:
+        strcpy(label, Loc_Label("ui.video.graphics", "Video and graphics settings"));
+        break;
+    case OPT_SPRITE_MODELS:
+        strcpy(label, "Replace sprites with models");
+        strcpy(value, cvarInt("oe_replaceSpritesWithModels") ? "On" : "Off");
+        break;
+    case OPT_HBAO:
+        strcpy(label, "HBAO+");
+        strcpy(value, cvarInt("r_useHBAOplus") ? Loc_Label("ui.rtx.on", "On") : Loc_Label("ui.rtx.off", "Off"));
+        break;
+    case OPT_ANTIALIAS:
+        if (videoPage) {
+            v = antialiasMode(cvarInt("r_dx12RTXActive"));
+            strcpy(label, Loc_Label("ui.video.antialiasing", "Anti-aliasing"));
+            strcpy(value, v == AA_DLSS ? "DLSS" : v == AA_FXAA ? "FXAA" : Loc_Label("ui.rtx.off", "Off"));
+        } else {
+            strcpy(label, "FXAA");
+            strcpy(value, cvarInt("r_useFXAA") ? "On" : "Off");
+        }
+        break;
+    case OPT_RTX_LIGHTING:
+        strcpy(label, Loc_Label("ui.rtx.lighting", "Remastered RTX Lighting"));
+        strcpy(value, cvarInt("r_oeDarkMode") ? Loc_Label("ui.rtx.on", "On") : Loc_Label("ui.rtx.off", "Off"));
+        break;
+    case OPT_RTX_QUALITY:
+        v = rtxQuality() - 1;
+        strcpy(label, Loc_Label("ui.rtx.quality", " RTX Lighting Quality"));
+        strcpy(value, Loc_Label(rtxQualityKeys[v], rtxQualityLabels[v]));
+        break;
+    case OPT_MOVEMENT:
 		strcpy(label, "Movement");
 		v = cvarInt("oe_moveMode");
 		strcpy(value, v == OE_MOVE_STEPS ? "Steps" : v == OE_MOVE_TIMER ? "Real time" : "Turns");
@@ -205,8 +273,36 @@ int Options_select(int i)
 	case OPT_FULLSCREEN:
 		cvarSetInt("r_fullscreen", !cvarInt("r_fullscreen"));
 		return 1;
-	case OPT_APPLY:
-		trap_Exec("vid_restart");
+	case OPT_VIDEO:
+        return 2;
+    case OPT_SPRITE_MODELS:
+        cvarSetInt("oe_replaceSpritesWithModels", !cvarInt("oe_replaceSpritesWithModels"));
+        return 1;
+    case OPT_RTX_LIGHTING:
+        v = !cvarInt("r_oeDarkMode");
+        cvarSetInt("r_oeDarkMode", v);
+        if (!v) cvarSetInt("oe_lantern", 0);
+        return 3; /* the quality row appears or disappears */
+    case OPT_RTX_QUALITY:
+        cvarSetInt("r_oeRTXLightingQuality", rtxQuality() % 4 + 1);
+        return 1;
+    case OPT_HBAO:
+        cvarSetInt("r_useHBAOplus", !cvarInt("r_useHBAOplus"));
+        return 1;
+    case OPT_ANTIALIAS:
+        if (videoPage) {
+            const int hasDlss = cvarInt("r_dx12RTXActive");
+            v = antialiasMode(hasDlss) + 1;
+            if (v > (hasDlss ? AA_DLSS : AA_FXAA))
+                v = AA_OFF;
+            cvarSetInt("r_useFXAA", v == AA_FXAA);
+            cvarSetInt("r_useDLSS", v == AA_DLSS);
+        } else {
+            cvarSetInt("r_useFXAA", !cvarInt("r_useFXAA"));
+        }
+        return 1;
+    case OPT_APPLY:
+        trap_Exec("vid_restart");
 		return 0;
 	case OPT_MOVEMENT:
 		v = cvarInt("oe_moveMode") + 1;

@@ -2,6 +2,7 @@
 //
 
 #include "d3d12_local.h"
+#include "../dxrt_id4_proc.h"
 #include "nv_helpers_dx12/RaytracingPipelineGenerator.h"
 #include "nv_helpers_dx12/RootSignatureGenerator.h"
 #include "nv_helpers_dx12/BottomLevelASGenerator.h"
@@ -50,6 +51,7 @@ ComPtr<ID3D12StateObject>					 m_rtStateObject;
 // ComPtr<ID3D12Resource> m_outputResource;
 // ComPtr<ID3D12Resource> m_outputLightResource;
 tr_texture*									 albedoTexture;
+tr_texture* modelDepthTexture;
 tr_texture*									 lightTexture;
 tr_texture*									 uiTexture;
 tr_texture*									 compositeTexture;
@@ -69,7 +71,10 @@ ComPtr<ID3D12Resource>						 m_cameraBuffer;
 ComPtr<ID3D12DescriptorHeap>				 m_constHeap;
 uint32_t									 m_cameraBufferSize = 0;
 
-bool										 raytracingDataInit = false;
+bool raytracingDataInit = false;
+
+#include "d3d12_nvidia.cpp"
+static float nvidiaFovX, nvidiaFovY;
 
 void										 GL_WaitForPreviousFrame()
 {
@@ -120,7 +125,10 @@ void GL_InitRaytracing( int width, int height )
 			},
 			{ 0 /*t0*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_SRV /*Top-level acceleration structure*/, 2 },
 			{ 0 /*b0*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_CBV /*Camera parameters*/, 3 },
-			{ 1 /*t1*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_SRV /*megatexture*/, 4 } } );
+			{ 1 /*t1*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_SRV /*megatexture*/, 4 },
+            { 2 /*u2*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 8 },
+            { 3 /*u3*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 9 },
+            { 4 /*u4*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 10 } } );
 
 		m_rayGenSignature = rsc.Generate( m_device.Get(), true );
 	}
@@ -269,6 +277,9 @@ void GL_InitRaytracing( int width, int height )
 	tr_create_texture_2d(
 		renderer, width, height, tr_sample_count_1, tr_format_r8g8b8a8_unorm, 1, NULL, false, tr_texture_usage_sampled_image | tr_texture_usage_storage_image, &compositeStagingTexture );
 	tr_create_texture_2d( renderer, width, height, tr_sample_count_1, tr_format_r8g8b8a8_unorm, 1, NULL, true, tr_texture_usage_sampled_image | tr_texture_usage_storage_image, &uiTexture );
+    InitNvidiaTextures(width, height);
+    tr_create_texture_2d(renderer,width,height,tr_sample_count_1,tr_format_r32_float,1,NULL,false,
+        tr_texture_usage_sampled_image | tr_texture_usage_storage_image,&modelDepthTexture);
 	tr_create_render_target( renderer, width, height, tr_sample_count_1, tr_format_r8g8b8a8_unorm, 1, NULL, tr_format_undefined, NULL, &uiRenderTarget );
 	uiTexture = uiRenderTarget->color_attachments[0];
 
@@ -315,8 +326,7 @@ void GL_InitRaytracing( int width, int height )
 
 	// Camera matrix stuff.
 	{
-		uint32_t nbMatrix  = 4; // view, perspective, viewInv, perspectiveInv
-		m_cameraBufferSize = nbMatrix * sizeof( DirectX::XMMATRIX );
+		m_cameraBufferSize = 512; // Include previous view-projection and frame data, aligned for a CBV.
 
 		// Create the constant buffer for all matrices
 		m_cameraBuffer = nv_helpers_dx12::CreateBuffer( m_device.Get(), m_cameraBufferSize, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, nv_helpers_dx12::kUploadHeapProps );
@@ -513,7 +523,7 @@ void GL_Init( HWND hwnd, HINSTANCE hinstance, int width, int height )
 
 	GL_InitClearPass( lightTexture );
 	GL_InitUI();
-	GL_InitCompositePass( albedoTexture, lightTexture, compositeStagingTexture, compositeTexture, uiTexture );
+	GL_InitCompositePass( albedoTexture, lightTexture, compositeStagingTexture, compositeTexture, uiTexture, aoTexture, dlssTexture );
 
 	DXGI_ADAPTER_DESC adapterDesc;
 	hardwareAdapter->GetDesc( &adapterDesc );
@@ -598,7 +608,8 @@ extern bool g_clHwOnlyFrame;
 
 void GL_EndRendering()
 {
-	if (g_clHwOnlyFrame) {
+    if (!nvidiaFrame.rayScene) ResetNvidiaHistory();
+	if (g_clHwOnlyFrame && !ri.Cvar_Get("r_useFXAA","0",CVAR_ARCHIVE)->integer) {
 		/* CL_Hw/OE rasterized scene: UI texture contains the final image (scene polys
 		 * + 2D overlays). Skip ray-output transitions, blur and composite; copy UI
 		 * directly to the backbuffer. Light/albedo were left in UAV by RenderScene and
@@ -664,7 +675,21 @@ void GL_EndRendering()
 
 		GL_UpdateUI(); /* picks up passes added after GL_BeginRendering (e.g. CL_Hw polys) */
 		GL_RenderUI( m_commandList.Get(), m_commandAllocator.Get() );
-		GL_CompositePass( albedoTexture, lightTexture, compositeStagingTexture, compositeTexture, m_commandList.Get(), m_commandAllocator.Get() );
+#ifdef OE_HAS_HBAO_SDK
+        if (nvidiaFrame.useAo)
+            RunHbao(nvidiaFovX, nvidiaFovY);
+#endif
+#ifdef OE_HAS_NGX_SDK
+        if (nvidiaFrame.dlss) {
+            RunDlss(albedoTexture->dx_resource);
+            nvidiaHistory = nvidiaFrame.upscaled;
+        }
+#endif
+        GL_CompositePass(albedoTexture, lightTexture, compositeStagingTexture, compositeTexture,
+            m_commandList.Get(), m_commandAllocator.Get(), nvidiaFrame.ao, nvidiaFrame.dlss,
+            nvidiaFrame.upscaled, nvidiaFrame.width, nvidiaFrame.height,
+            nvidiaFrame.x, nvidiaFrame.y, nvidiaFrame.viewWidth, nvidiaFrame.viewHeight);
+        nvidiaFrame = {};
 
 		{
 			CD3DX12_RESOURCE_BARRIER transition = CD3DX12_RESOURCE_BARRIER::Transition( lightTexture->dx_resource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE );
@@ -748,7 +773,7 @@ void GL_FinishDXRLoading()
 
 	// Create a SRV/UAV/CBV descriptor heap. We need 2 entries - 1 UAV for the
 	// raytracing output and 1 SRV for the TLAS
-	m_srvUavHeap = nv_helpers_dx12::CreateDescriptorHeap( m_device.Get(), 8, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, true );
+	m_srvUavHeap = nv_helpers_dx12::CreateDescriptorHeap( m_device.Get(), 11, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, true );
 
 	// Get a handle to the heap memory on the CPU side, to be able to write the
 	// descriptors directly
@@ -795,6 +820,15 @@ void GL_FinishDXRLoading()
 	GL_InitLightInfoBuffer( srvHandle );
 	srvHandle.ptr += m_device->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
 	GL_LoadMegaNormalTexture( srvHandle );
+    srvHandle.ptr += m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    uavDesc.Format = DXGI_FORMAT_R32_FLOAT;
+    m_device->CreateUnorderedAccessView(modelDepthTexture->dx_resource,nullptr,&uavDesc,srvHandle);
+    const UINT descriptorSize = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    srvHandle.ptr += descriptorSize;
+    m_device->CreateUnorderedAccessView(sceneDepthTexture->dx_resource, nullptr, &uavDesc, srvHandle);
+    srvHandle.ptr += descriptorSize;
+    uavDesc.Format = DXGI_FORMAT_R16G16_FLOAT;
+    m_device->CreateUnorderedAccessView(motionTexture->dx_resource, nullptr, &uavDesc, srvHandle);
 
 	{
 		// The SBT helper class collects calls to Add*Program.  If called several
@@ -893,7 +927,7 @@ void GL_Render( float x, float y, float z, vec3_t viewaxis[3] )
 	GL_ClearLightPass( lightTexture, m_commandList.Get(), m_commandAllocator.Get() );
 	GL_BuildLightList( x, y, z );
 
-	std::vector<DirectX::XMMATRIX> matrices( 4 );
+	std::vector<DirectX::XMMATRIX> matrices(m_cameraBufferSize / sizeof(DirectX::XMMATRIX));
 
 	// Update the top level acceleration structs based on new scene data.
 	GL_CreateTopLevelAccelerationStructs( false );
@@ -923,7 +957,20 @@ void GL_Render( float x, float y, float z, vec3_t viewaxis[3] )
 		float tmp_x = fov_x;
 		GL_CalcFov( fov_x, tmp_x, fov_y );
 	}
-	create_projection_matrix( ( float* )&matrices[1], 0.1, 1000.0f, fov_x, fov_y );
+    create_projection_matrix((float*)&matrices[1], 0.1f, 1000.0f, fov_x, fov_y);
+    nvidiaFovX = fov_x;
+    nvidiaFovY = fov_y;
+    const bool id4 = DXRT_IdTech4LightingActive();
+    PrepareNvidiaFrame(id4, tr.dxr_refdef.x, tr.dxr_refdef.y, tr.dxr_refdef.width, tr.dxr_refdef.height);
+    if (nvidiaHistory) {
+        const auto origin = DirectX::XMVectorSet(x, y, z, 1);
+        const auto prevEye = DirectX::XMVector4Transform(origin, previousNvidiaViewProjection);
+        if (std::abs(DirectX::XMVectorGetW(prevEye)) > 96.0f) ResetNvidiaHistory();
+    }
+    const auto viewProjection = DirectX::XMMatrixMultiply(matrices[0], matrices[1]);
+    matrices[4] = nvidiaHistory ? previousNvidiaViewProjection : viewProjection;
+    matrices[5] = viewProjection;
+    previousNvidiaViewProjection = viewProjection;
 
 	// Raytracing has to do the contrary of rasterization: rays are defined in
 	// camera space, and are transformed into world space. To do this, we need to
@@ -963,9 +1010,29 @@ void GL_Render( float x, float y, float z, vec3_t viewaxis[3] )
 	frameData[8]  = 1500.0f;
 	frameData[9]  = 800.0f;
 	frameData[10] = 0;
+	frameData[12] = DXRT_IdTech4LightingActive() ? 1.0f : 0.0f;
+    frameData[14] = (tr.dxr_refdef.rdflags & RDF_OE2_LIVE_LIGHTS) ? 1.0f : 0.0f;
+    const bool darkMode = ri.Cvar_Get("r_oeDarkMode", "0", CVAR_ARCHIVE)->integer != 0;
+    frameData[13] = frameData[12] && frameData[14] && darkMode ? 1.0f : 0.0f;
+    const bool oe2 = !Q_stricmp(ri.Cvar_Get("fs_game", "", 0)->string, "oe2");
+    const int rtxQuality = ri.Cvar_Get("r_oeRTXLightingQuality", "3", CVAR_ARCHIVE)->integer;
+    const float quality = rtxQuality >= 1 && rtxQuality <= 4 ? (float)rtxQuality : 3.0f;
+    frameData[15] = !oe2 ? 3.0f : (darkMode ? quality : 0.0f);
 	//}
 
-	// Copy the matrix contents
+	if (frameData[12]) {
+        frameData[4]=float(tr.dxr_refdef.x); frameData[5]=float(tr.dxr_refdef.y);
+        frameData[6]=float(tr.dxr_refdef.width); frameData[7]=float(tr.dxr_refdef.height);
+    }
+    float* nvidiaConstants = (float*)&matrices[6];
+    nvidiaConstants[0] = nvidiaFrame.jitterX;
+    nvidiaConstants[1] = nvidiaFrame.jitterY;
+    nvidiaConstants[2] = float(glConfig.vidWidth);
+    nvidiaConstants[3] = float(glConfig.vidHeight);
+    nvidiaConstants[4] = nvidiaFrame.dlss ? 1.0f : 0.0f;
+    nvidiaConstants[5] = nvidiaHistory ? 1.0f : 0.0f;
+    nvidiaConstants[6] = nvidiaFrame.useAo || nvidiaFrame.dlss ? 1.0f : 0.0f;
+    // Copy the matrix contents
 	uint8_t* pData;
 	ThrowIfFailed( m_cameraBuffer->Map( 0, nullptr, ( void** )&pData ) );
 	memcpy( pData, matrices.data(), m_cameraBufferSize );
@@ -1007,13 +1074,28 @@ void GL_Render( float x, float y, float z, vec3_t viewaxis[3] )
 	desc.HitGroupTable.StrideInBytes = m_sbtHelper.GetHitGroupEntrySize();
 
 	// Dimensions of the image to render, identical to a kernel launch dimension
-	desc.Width	= glConfig.vidWidth;
-	desc.Height = glConfig.vidHeight;
+	desc.Width	= nvidiaFrame.width;
+	desc.Height = nvidiaFrame.height;
 	desc.Depth	= 1;
 
 	// Bind the raytracing pipeline
 	m_commandList->SetPipelineState1( m_rtStateObject.Get() );
 
 	// Dispatch the rays and write to the raytracing output
-	m_commandList->DispatchRays( &desc );
+	const auto shaderRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    auto depthBarrier = CD3DX12_RESOURCE_BARRIER::Transition(modelDepthTexture->dx_resource,
+        shaderRead,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    m_commandList->ResourceBarrier(1,&depthBarrier);
+    if (nvidiaFrame.useAo || nvidiaFrame.dlss)
+        NvidiaBarrier(sceneDepthTexture->dx_resource, nvidiaShaderRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (nvidiaFrame.dlss)
+        NvidiaBarrier(motionTexture->dx_resource, nvidiaShaderRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    m_commandList->DispatchRays(&desc);
+    if (nvidiaFrame.useAo || nvidiaFrame.dlss)
+        NvidiaBarrier(sceneDepthTexture->dx_resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nvidiaShaderRead);
+    if (nvidiaFrame.dlss)
+        NvidiaBarrier(motionTexture->dx_resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nvidiaShaderRead);
+    depthBarrier = CD3DX12_RESOURCE_BARRIER::Transition(modelDepthTexture->dx_resource,
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,shaderRead);
+    m_commandList->ResourceBarrier(1,&depthBarrier);
 }

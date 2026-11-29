@@ -10,8 +10,8 @@ typedef struct {
 	int largestPolygon;
 } rpgMapInfo_t;
 
-int R_RpgMapInfo( const unsigned char *model, int size, rpgMapInfo_t *info );
+int R_RpgMapInfo( const unsigned char *model, int size, int doom2Format, rpgMapInfo_t *info );
 int R_RpgLeafQuads( const unsigned char *leaf, int size, const oeRpgTile_t *tiles,
-	int tileCount, oeHwQuad_t *out, int capacity );
+	int tileCount, int doom2Format, oeHwQuad_t *out, int capacity );
 
 #endif

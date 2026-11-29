@@ -135,11 +135,14 @@ void GL_CreateTopLevelAccelerationStructs( bool forceUpdate )
 		m_topLevelASGenerator.Clear();
 
 		// Add in the BSP world.
-		if (!dxrMeshList.empty() && dxrMeshList[0] && dxrMeshList[0]->buffers.pResult)
+		extern dxrMesh_t* DXRT_ActiveWorldMesh();
+		dxrMesh_t* world = DXRT_ActiveWorldMesh();
+		if (world && world->buffers.pResult)
 		{
 			// World matrix is always a identity.
 			static DirectX::XMMATRIX worldmatrix = DirectX::XMMatrixIdentity();
-			m_topLevelASGenerator.AddInstance( dxrMeshList[0]->buffers.pResult.Get(), worldmatrix, 0, 0xFF );
+			meshInstanceData[0].startVertex = world->startSceneVertex;
+			m_topLevelASGenerator.AddInstance( world->buffers.pResult.Get(), worldmatrix, 0, 0xFF );
 		}
 
 		int dxrNumEnt = tr.dxr_refdef.num_entities;

@@ -685,7 +685,8 @@ struct Canvas {
 	String softKeyLeft;                            /* +0xcfc */
 	String softKeyRight;                           /* +0xd0c */
 	HelpMsg helpQueue[16];                         /* +0xd1c MAX_HELP_MESSAGES 16; slot 15 gets a copy of the new head after each dequeue (was "curHelp") */
-	int32_t numHelpMsgs;                           /* +0xddc */
+	int32_t lanternHelpPending;
+    int32_t numHelpMsgs;                           /* +0xddc */
 	String msgRing[2];                             /* +0xde0 */
 	int32_t msgRingIdx;                            /* +0xe00 */
 	int32_t debugVar;                              /* +0xe04 */

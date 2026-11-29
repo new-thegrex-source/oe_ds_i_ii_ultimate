@@ -22,6 +22,7 @@
 static int16_t wallTex[250][4];   /* texture numbers per media and colour effect */
 static int16_t spriteTex[1500][4];
 static int16_t flatTex[16];
+static int hwBillboardOrigins;
 
 /* Render.effectFlags colour effects -> texture variant (bit 2 grey, bit 3 bright) */
 static int variant(uint32_t effectFlags)
@@ -37,7 +38,10 @@ static int variantFlags(int v)
 /* The map's textures are (re)loaded or its palettes changed: forget them. */
 void RenderHw_resetTextures(Render *render)
 {
+	char enabled[8];
 	(void)render;
+	trap_Cvar_VariableStringBuffer("oe_hwBillboardOrigins", enabled, sizeof(enabled));
+	hwBillboardOrigins = enabled[0] == '1';
 	memset(wallTex, 0, sizeof(wallTex));
 	memset(spriteTex, 0, sizeof(spriteTex));
 	memset(flatTex, 0, sizeof(flatTex));
@@ -188,7 +192,7 @@ static void wallSlices(Render *render, int tex, int tex2, int blend, int alpha, 
 			h = topZ - bottom;
 		if (h <= 0)
 			break;
-		Hw_wall(piece == 0 && tex2 ? tex2 : tex, blend, alpha, x1, y1, x2, y2, rshl(topZ - h, 16), rshl(topZ, 16),
+		Hw_wall(piece == 0 && tex2 ? tex2 : tex, blend | ((flags & (8u | LINE_SCRIPT_DOOR) || render->curLineIdx < 0) ? OE_HW_DYNAMIC_GEOMETRY : 0), alpha, x1, y1, x2, y2, rshl(topZ - h, 16), rshl(topZ, 16),
 		        rshl(u1, 10), rshl(u2, 10), rshl(skip, 10), rshl(skip + h, 10));
 		piece++;
 		top -= 0x40;
@@ -256,8 +260,13 @@ void RenderHw_billboard(Render *render, int x, int y, int left, int right, int u
 		return;
 	if (seg->flags & LINE_SPRITE) {
 		tex = spriteTexture(render, seg->texture, render->effectFlags);
-		if (tex)
+		if (tex) {
+			if (blend == OE_HWB_OPAQUE && hwBillboardOrigins) {
+				blend |= OE_HW_BILLBOARD_ORIGIN;
+				alpha = (int)(((uint32_t)y << 16) | ((uint32_t)x & 0xffffu));
+			}
 			shapeQuad(render, seg->texture, tex, blend, alpha, seg->flags, x1, y1, x2, y2, u1, u2);
+		}
 	} else {
 		tex = wallTexture(render, seg->texture, render->effectFlags);
 		if (tex)
@@ -285,7 +294,9 @@ void RenderHw_beginFrame(Render *render)
 	s->floorZ = rshl(render->effFloor, 16);
 	s->ceilZ = rshl(render->effCeil, 16);
 
-	tiles = Hw_flatTiles();
+	Render_prepareSpriteLights(render);
+
+    tiles = Hw_flatTiles();
 	for (i = 0; i < 1024; i++) {
 		tiles[i] = (short)flatTexture(render, render->floorTiles[render->floorUniform ? 0 : i]);
 		tiles[1024 + i] = (short)flatTexture(render, render->ceilTiles[render->ceilUniform ? 0 : i]);

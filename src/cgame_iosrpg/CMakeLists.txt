@@ -91,13 +91,22 @@ function(oe_add_ios_rpg target game source)
         elseif(name STREQUAL "Render.h")
             string(REPLACE "uint8_t* nodePolys;" "uint8_t* nodePolys;\n    int nodePolySize;"
                 source_text "${source_text}")
+        elseif(name STREQUAL "Canvas.cpp")
+            set(source_text "extern \"C\" int OeRpgStepCostsTurn(void);\n${source_text}")
+            string(REPLACE "this->uncoverAutomap();\n\t\tapp->game->advanceTurn();\n\t}\n\telse if (this->state == Canvas::ST_AUTOMAP)"
+                "this->uncoverAutomap();\n\t\tif (OeRpgStepCostsTurn()) app->game->advanceTurn();\n\t}\n\telse if (this->state == Canvas::ST_AUTOMAP)"
+                source_text "${source_text}")
         elseif(name STREQUAL "Render.cpp")
-            set(source_text "#include \"tr_rpg_map_format.h\"\n#include \"TGLVert.h\"\nextern \"C\" void OeRpgCaptureBegin(int,int,int,int,int,int,int,int);\nextern \"C\" void OeRpgCaptureTexture(int,int,int,const unsigned char*,const unsigned short*,int);\nextern \"C\" void OeRpgCapturePolygon(int,const TGLVert*,int);\n${source_text}")
+            set(source_text "#include \"tr_rpg_map_format.h\"\n#include \"TGLVert.h\"\nextern \"C\" int OeRpgWalkView(int *,int *,int *);\nextern \"C\" int OeRpgLookPitch(void);\nextern \"C\" void OeRpgCaptureBegin(int,int,int,int,int,int,int,int);\nextern \"C\" void OeRpgCaptureTexture(int,int,int,int,int,const unsigned char*,const unsigned short*,int);\nextern \"C\" void OeRpgCapturePolygon(int,const TGLVert*,int);\n${source_text}")
+            string(REPLACE "void Render::render(int viewX, int viewY, int viewZ, int viewAngle, int viewPitch, int viewRoll, int viewFov) {"
+                "void Render::render(int viewX, int viewY, int viewZ, int viewAngle, int viewPitch, int viewRoll, int viewFov) {\n    const bool walking = OeRpgWalkView(&viewX, &viewY, &viewAngle) != 0;\n    viewPitch = (viewPitch + OeRpgLookPitch()) & 1023;"
+                source_text "${source_text}")
+            string(REPLACE "if (!this->skipViewNudge) {" "if (!walking && !this->skipViewNudge) {" source_text "${source_text}")
             string(REPLACE "app->tinyGL->setView(this->viewX, this->viewY, this->viewZ, viewAngle, viewPitch, viewRoll, viewFov, viewAspect);"
                 "app->tinyGL->setView(this->viewX, this->viewY, this->viewZ, viewAngle, viewPitch, viewRoll, viewFov, viewAspect);\n    OeRpgCaptureBegin(this->viewX, this->viewY, this->viewZ, viewAngle, app->tinyGL->viewportX, app->tinyGL->viewportY, app->tinyGL->viewportWidth, app->tinyGL->viewportHeight);"
                 source_text "${source_text}")
             string(REPLACE "app->tinyGL->tMask = (app->tinyGL->tHeight - 1) * app->tinyGL->sWidth;"
-                "app->tinyGL->tMask = (app->tinyGL->tHeight - 1) * app->tinyGL->sWidth;\n    if (app->tinyGL->mediaID >= 0) OeRpgCaptureTexture(app->tinyGL->mediaID + 1, app->tinyGL->sWidth, app->tinyGL->tHeight, app->tinyGL->textureBase, app->tinyGL->paletteBase ? app->tinyGL->paletteBase[0] : nullptr, app->tinyGL->paletteTransparentMask);"
+                "app->tinyGL->tMask = (app->tinyGL->tHeight - 1) * app->tinyGL->sWidth;\n    if (app->tinyGL->mediaID >= 0) OeRpgCaptureTexture(app->tinyGL->mediaID + 1, app->tinyGL->sWidth, app->tinyGL->tHeight, app->tinyGL->textureBaseSize, app->tinyGL->paletteBaseSize, app->tinyGL->textureBase, app->tinyGL->paletteBase ? app->tinyGL->paletteBase[0] : nullptr, app->tinyGL->paletteTransparentMask);"
                 source_text "${source_text}")
             string(REPLACE "void Render::RegisterMedia(int n) {"
                 "void Render::RegisterMedia(int n) {\n    if (n < 0 || n + 1 >= MEDIA_MAX_MAPPINGS || mediaMappings[n] < 0 || mediaMappings[n + 1] > MEDIA_MAX_IMAGES) return;"
@@ -167,7 +176,7 @@ function(oe_add_ios_rpg target game source)
         elseif(name STREQUAL "TinyGL.cpp")
             set(source_text "#include \"TGLVert.h\"\nextern \"C\" void OeRpgCapturePolygon(int,const TGLVert*,int);\nextern \"C\" int OeRpgCaptureTinyGLActive(void);\n${source_text}")
             string(REPLACE "void TinyGL::drawModelVerts(TGLVert* array, int n) {\n\tApplet* app = CAppContainer::getInstance()->app;\n\n\tif ((app->render->renderMode & 0x1) == 0x0) {"
-                "void TinyGL::drawModelVerts(TGLVert* array, int n) {\n\tApplet* app = CAppContainer::getInstance()->app;\n\tif ((app->render->renderMode & 0x1) == 0x0) return;\n\tif (this->faceCull != TinyGL::CULL_NONE) {\n\t\tTGLVert* a = &array[0]; TGLVert* b = &array[1]; TGLVert* c = &array[2];\n\t\tint dx1 = b->x-a->x, dy1 = b->y-a->y, dz1 = b->z-a->z;\n\t\tint dx2 = c->x-a->x, dy2 = c->y-a->y, dz2 = c->z-a->z;\n\t\tint facing = (this->viewX-a->x)*(dy1*dz2-dz1*dy2 >> 14) + (this->viewY-a->y)*(dz1*dx2-dx1*dz2 >> 14) + (this->viewZ-a->z)*(dx1*dy2-dy1*dx2 >> 14);\n\t\tif ((this->faceCull == TinyGL::CULL_CCW && facing < 0) || (this->faceCull == TinyGL::CULL_CW && facing > 0)) return;\n\t}\n\tOeRpgCapturePolygon(this->mediaID + 1, array, n);\n\tif (!OeRpgCaptureTinyGLActive()) return;\n\n\tif ((app->render->renderMode & 0x1) == 0x0) {"
+                "void TinyGL::drawModelVerts(TGLVert* array, int n) {\n\tApplet* app = CAppContainer::getInstance()->app;\n\tif ((app->render->renderMode & 0x1) == 0x0) return;\n\tOeRpgCapturePolygon(this->mediaID + 1, array, n);\n\tif (!OeRpgCaptureTinyGLActive()) return;\n\n\tif ((app->render->renderMode & 0x1) == 0x0) {"
                 source_text "${source_text}")
             string(REPLACE "new uint16_t[256];" "new uint16_t[256]();" source_text "${source_text}")
             string(REPLACE "uint16_t* TinyGL::getFogPalette(int i) {"
@@ -175,6 +184,26 @@ function(oe_add_ios_rpg target game source)
                 source_text "${source_text}")
         elseif(name STREQUAL "Text.cpp")
             string(REPLACE "memcpy(this->chars" "memmove(this->chars" source_text "${source_text}")
+        elseif(name STREQUAL "MenuSystem.cpp")
+            set(source_text "#include <cstdlib>\n#include <cstdio>\nextern \"C\" {\n#include \"oe_vm.h\"\n}\n${source_text}")
+            string(REPLACE "this->addItem(Localization::STRINGID(Strings::FILE_MENUSTRINGS, MenuStrings::INPUT_ITEM), MenuSystem::EMPTY_TEXT, Menus::ITEM_ALIGN_CENTER, Menus::ACTION_GOTO, Menus::MENU_MAIN_OPTIONS_INPUT, MenuSystem::EMPTY_TEXT);"
+                "this->addItem(Localization::STRINGID(Strings::FILE_MENUSTRINGS, MenuStrings::INPUT_ITEM), MenuSystem::EMPTY_TEXT, Menus::ITEM_ALIGN_CENTER, Menus::ACTION_GOTO, Menus::MENU_MAIN_OPTIONS_INPUT, MenuSystem::EMPTY_TEXT);\n                char moveModeValue[16] = \"0\";\n                trap_Cvar_VariableStringBuffer(\"oe_moveMode\", moveModeValue, sizeof(moveModeValue));\n                const int moveMode = std::atoi(moveModeValue);\n                textbuff->setLength(0); textbuff->append(\"Movement Mode: \"); textbuff->append(moveMode == 1 ? \"Steps\" : moveMode == 2 ? \"Real time\" : \"Turns\"); app->localization->addTextArg(textbuff);\n                this->addItem(this->getLastArgString(), MenuSystem::EMPTY_TEXT, Menus::ITEM_ALIGN_CENTER, 49, 0, MenuSystem::EMPTY_TEXT);"
+                source_text "${source_text}")
+            string(REPLACE "this->addItem(Localization::STRINGID(Strings::FILE_MENUSTRINGS, MenuStrings::INPUT_ITEM), MenuSystem::EMPTY_TEXT, Menus::ITEM_ALIGN_CENTER, Menus::ACTION_GOTO, Menus::MENU_INGAME_OPTIONS_INPUT, MenuSystem::EMPTY_TEXT);"
+                "this->addItem(Localization::STRINGID(Strings::FILE_MENUSTRINGS, MenuStrings::INPUT_ITEM), MenuSystem::EMPTY_TEXT, Menus::ITEM_ALIGN_CENTER, Menus::ACTION_GOTO, Menus::MENU_INGAME_OPTIONS_INPUT, MenuSystem::EMPTY_TEXT);\n                char moveModeValue[16] = \"0\";\n                trap_Cvar_VariableStringBuffer(\"oe_moveMode\", moveModeValue, sizeof(moveModeValue));\n                const int moveMode = std::atoi(moveModeValue);\n                textbuff->setLength(0); textbuff->append(\"Movement Mode: \"); textbuff->append(moveMode == 1 ? \"Steps\" : moveMode == 2 ? \"Real time\" : \"Turns\"); app->localization->addTextArg(textbuff);\n                this->addItem(this->getLastArgString(), MenuSystem::EMPTY_TEXT, 0, 49, 0, MenuSystem::EMPTY_TEXT);"
+                source_text "${source_text}")
+            string(REPLACE "this->items[this->numItems++].Set(Localization::STRINGID(Strings::FILE_MENUSTRINGS, MenuStrings::ARGUMENT4), MenuSystem::EMPTY_TEXT, Menus::ITEM_ALIGN_CENTER, Menus::ACTION_GOTO, Menus::MENU_MAIN_OPTIONS_INPUT, MenuSystem::EMPTY_TEXT);"
+                "this->items[this->numItems++].Set(Localization::STRINGID(Strings::FILE_MENUSTRINGS, MenuStrings::ARGUMENT4), MenuSystem::EMPTY_TEXT, Menus::ITEM_ALIGN_CENTER, Menus::ACTION_GOTO, Menus::MENU_MAIN_OPTIONS_INPUT, MenuSystem::EMPTY_TEXT);\n                char moveModeValue[16] = \"0\";\n                trap_Cvar_VariableStringBuffer(\"oe_moveMode\", moveModeValue, sizeof(moveModeValue));\n                const int moveMode = std::atoi(moveModeValue);\n                textbuff->setLength(0); textbuff->append(\"Movement Mode: \"); textbuff->append(moveMode == 1 ? \"Steps\" : moveMode == 2 ? \"Real time\" : \"Turns\"); app->localization->addTextArg(textbuff);\n                this->items[this->numItems++].Set(this->getLastArgString(), MenuSystem::EMPTY_TEXT, Menus::ITEM_ALIGN_CENTER, 49, 0, MenuSystem::EMPTY_TEXT);"
+                source_text "${source_text}")
+            string(REPLACE "this->items[this->numItems++].Set(Localization::STRINGID(Strings::FILE_MENUSTRINGS, MenuStrings::ARGUMENT4), MenuSystem::EMPTY_TEXT, 0, Menus::ACTION_GOTO, Menus::MENU_INGAME_OPTIONS_INPUT, MenuSystem::EMPTY_TEXT);"
+                "this->items[this->numItems++].Set(Localization::STRINGID(Strings::FILE_MENUSTRINGS, MenuStrings::ARGUMENT4), MenuSystem::EMPTY_TEXT, 0, Menus::ACTION_GOTO, Menus::MENU_INGAME_OPTIONS_INPUT, MenuSystem::EMPTY_TEXT);\n                char moveModeValue[16] = \"0\";\n                trap_Cvar_VariableStringBuffer(\"oe_moveMode\", moveModeValue, sizeof(moveModeValue));\n                const int moveMode = std::atoi(moveModeValue);\n                textbuff->setLength(0); textbuff->append(\"Movement Mode: \"); textbuff->append(moveMode == 1 ? \"Steps\" : moveMode == 2 ? \"Real time\" : \"Turns\"); app->localization->addTextArg(textbuff);\n                this->items[this->numItems++].Set(this->getLastArgString(), MenuSystem::EMPTY_TEXT, 0, 49, 0, MenuSystem::EMPTY_TEXT);"
+                source_text "${source_text}")
+            string(REPLACE "case 102: { // ACTION_GIVEALL"
+                "case 49: {\n            char value[16] = \"0\";\n            trap_Cvar_VariableStringBuffer(\"oe_moveMode\", value, sizeof(value));\n            int mode = (std::atoi(value) + 1) % 3;\n            std::snprintf(value, sizeof(value), \"%d\", mode);\n            trap_Cvar_Set(\"oe_moveMode\", value);\n            this->setMenu(this->menu);\n            break;\n        }\n        case 102: { // ACTION_GIVEALL"
+                source_text "${source_text}")
+            string(REPLACE "case Menus::ACTION_GIVEALL: {"
+                "case 49: {\n            char value[16] = \"0\";\n            trap_Cvar_VariableStringBuffer(\"oe_moveMode\", value, sizeof(value));\n            int mode = (std::atoi(value) + 1) % 3;\n            std::snprintf(value, sizeof(value), \"%d\", mode);\n            trap_Cvar_Set(\"oe_moveMode\", value);\n            this->setMenu(this->menu);\n            break;\n        }\n        case Menus::ACTION_GIVEALL: {"
+                source_text "${source_text}")
         elseif(name STREQUAL "CAppContainer.cpp")
             set(source_text "extern \"C\" int trap_Milliseconds(void);\n${source_text}")
             string(REPLACE "return SDL_GetTicks();" "return static_cast<uint32_t>(trap_Milliseconds());"

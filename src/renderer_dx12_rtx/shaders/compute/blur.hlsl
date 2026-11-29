@@ -29,11 +29,21 @@ RWTexture2D<float4> BufferOut : register( u2 );
 
 cbuffer UniformBlock0 : register( b3 )
 {
-	int xoffset;
-	int yoffset;
+	
+    int fxaa;
+    int uiOnly;
+    int ao;
+    int scaled;
+    int upscaled;
+    int inputWidth;
+    int inputHeight;
+    int reserved;
+    int4 aoViewport;
 };
 
 Texture2D<float4>   uiTextureBuffer  : register( t4 );
+Texture2D<float4>   aoBuffer : register(t5);
+Texture2D<float4>   dlssBuffer : register(t6);
 // *INDENT-ON*
 
 groupshared float4  g_shared_input[NUM_THREADS_X];
@@ -44,34 +54,42 @@ groupshared float4  g_shared_input[NUM_THREADS_X];
 [numthreads( NUM_THREADS_X, NUM_THREADS_Y, NUM_THREADS_Z )]
 void hblur_main( uint3 gid : SV_GroupID, uint gindex : SV_GroupIndex, uint3 dispatchThreadId : SV_DispatchThreadID )
 {
-	int realOffset = xoffset;
-	int2 coord = int2( realOffset + gindex, yoffset + gid.y );
+    uint width, height;
+    BufferIn.GetDimensions(width, height);
+    const int2 coord = int2(gid.x * NUM_THREADS_X + gindex, gid.y);
+    g_shared_input[gindex] = BufferIn.Load(int3(min(coord.x, int(width)-1), coord.y, 0));
+    GroupMemoryBarrierWithGroupSync();
+    if (coord.x >= int(width)) return;
 
-	g_shared_input[gindex] =  BufferIn.Load( int3( coord, 0 ) );
+    float4 value = 0;
+    for (int offset = -HALF_KERNEL_SIZE; offset < HALF_KERNEL_SIZE; ++offset) {
+        const int local = int(gindex) + offset;
+        value += (local >= 0 && local < NUM_THREADS_X)
+            ? g_shared_input[local]
+            : BufferIn.Load(int3(clamp(coord.x+offset,0,int(width)-1), coord.y, 0));
+    }
+    BufferOut[coord] = value / (HALF_KERNEL_SIZE * 2);
+}
 
-	GroupMemoryBarrierWithGroupSync();
-
-	float4 value = 0;
-
-	if( coord.x < realOffset + NUM_THREADS_X - HALF_KERNEL_SIZE && coord.x > realOffset + HALF_KERNEL_SIZE )
-	{
-		for( int i = -HALF_KERNEL_SIZE; i < HALF_KERNEL_SIZE; ++i )
-		{
-			int index = gindex + i;
-			if( index >= 0 && index < NUM_THREADS_X )
-			{
-				value += g_shared_input[index];
-			}
-		}
-
-		value = value / ( HALF_KERNEL_SIZE * 2 );
-	}
-	else
-	{
-		value = g_shared_input[gindex];
-	}
-
-	BufferOut[coord] = value;
+float3 ApplyFXAA(Texture2D<float4> source, int2 coord, float3 color)
+{
+    const float3 luma = float3(.299,.587,.114);
+    float3 colors[4];
+    colors[0] = source.Load(int3(coord+int2(-1,-1),0)).rgb;
+    colors[1] = source.Load(int3(coord+int2(1,-1),0)).rgb;
+    colors[2] = source.Load(int3(coord+int2(-1,1),0)).rgb;
+    colors[3] = source.Load(int3(coord+int2(1,1),0)).rgb;
+    float4 lum = float4(dot(colors[0],luma),dot(colors[1],luma),dot(colors[2],luma),dot(colors[3],luma));
+    float center = dot(color,luma);
+    float lo = min(center,min(min(lum.x,lum.y),min(lum.z,lum.w)));
+    float hi = max(center,max(max(lum.x,lum.y),max(lum.z,lum.w)));
+    if (hi-lo > max(.0312,hi*.125)) {
+        float2 direction = float2(-lum.x-lum.y+lum.z+lum.w,lum.x+lum.z-lum.y-lum.w);
+        int2 edge = abs(direction.x)>abs(direction.y) ? int2(1,0) : int2(0,1);
+        float3 adjacent = .5*(source.Load(int3(coord-edge,0)).rgb + source.Load(int3(coord+edge,0)).rgb);
+        color = lerp(color,adjacent,.40);
+    }
+    return color;
 }
 
 //! @fn vblur_main
@@ -80,34 +98,43 @@ void hblur_main( uint3 gid : SV_GroupID, uint gindex : SV_GroupIndex, uint3 disp
 [numthreads( NUM_THREADS_X, NUM_THREADS_Y, NUM_THREADS_Z )]
 void vblur_main( uint3 gid : SV_GroupID, uint gindex : SV_GroupIndex, uint3 dispatchThreadId : SV_DispatchThreadID )
 {
-	int realOffset = xoffset;
+    uint width, height;
+    BufferOut.GetDimensions(width, height);
+    const int2 coord = int2(gid.x, gid.y * NUM_THREADS_X + gindex);
+    g_shared_input[gindex] = (uiOnly || scaled) ? 0 : BufferIn.Load(int3(coord.x, min(coord.y,int(height)-1), 0));
+    GroupMemoryBarrierWithGroupSync();
+    if (uiOnly) {
+        if (coord.y >= int(height)) return;
+        float4 base = uiTextureBuffer.Load(int3(coord,0));
+        BufferOut[coord] = float4(ApplyFXAA(uiTextureBuffer, coord, base.rgb), base.a);
+        return;
+    }
 
-	int2 coord = int2( realOffset + gid.x, yoffset + gindex );
+    if (coord.y >= int(height)) return;
 
-	g_shared_input[gindex] =  BufferIn.Load( int3( coord, 0 ) );
+    float4 light = 1.0;
+    int2 scenePixel = coord;
+    if (scaled)
+        scenePixel = min(int2(float2(coord + 0.5) * float2(inputWidth, inputHeight) / float2(width, height)),
+            int2(inputWidth - 1, inputHeight - 1));
+    else {
+        light = 0;
+        for (int offset = -HALF_KERNEL_SIZE; offset < HALF_KERNEL_SIZE; ++offset) {
+            const int local = int(gindex) + offset;
+            light += (local >= 0 && local < NUM_THREADS_X)
+                ? g_shared_input[local]
+                : BufferIn.Load(int3(coord.x, clamp(coord.y+offset,0,int(height)-1), 0));
+        }
+        light /= HALF_KERNEL_SIZE * 2;
+    }
 
-	GroupMemoryBarrierWithGroupSync();
+    const float4 ui = uiTextureBuffer.Load(int3(coord, 0));
+    float4 scene = upscaled ? dlssBuffer.Load(int3(coord, 0)) : AlbedoBufferIn.Load(int3(scenePixel, 0));
+    if (fxaa && !scaled && ui.a < 0.001)
+        scene.rgb = ApplyFXAA(AlbedoBufferIn, coord, scene.rgb);
+    if (ao && all(scenePixel >= aoViewport.xy) && all(scenePixel < aoViewport.xy + aoViewport.zw))
+        scene.rgb *= lerp(1.0, aoBuffer.Load(int3(scenePixel, 0)).r, 0.45);
 
-	float4 value = 0;
-	if( coord.y < yoffset + NUM_THREADS_X - HALF_KERNEL_SIZE && coord.y > yoffset + HALF_KERNEL_SIZE )
-	{
-		for( int i = -HALF_KERNEL_SIZE; i < HALF_KERNEL_SIZE; ++i )
-		{
-			int index = gindex + i;
-			if( index >= 0 && index < NUM_THREADS_X )
-			{
-				value += g_shared_input[index];
-			}
-		}
-		value = value / ( HALF_KERNEL_SIZE * 2 );
-	}
-	else
-	{
-		value = g_shared_input[gindex];
-	}
-	float4 uiTexture = uiTextureBuffer.Load( int3( coord, 0 ) );
-	float4 albeodTexture = AlbedoBufferIn.Load( int3( coord, 0 ) );
-
-	BufferOut[coord] = ( value * 3.5 * AlbedoBufferIn.Load( int3( coord, 0 ) ) * ( 1.0 - uiTexture.w ) ) + ( uiTexture * uiTexture.w );
+    BufferOut[coord] = light * 3.5 * scene * (1.0 - ui.a) + ui;
 
 }

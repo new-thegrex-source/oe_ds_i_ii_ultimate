@@ -598,7 +598,7 @@ static void OE_RpgMapInfo_f( void ) {
 	size = OE_IpaLocate( archive, game, name );
 	data = size > 0 ? malloc( size ) : NULL;
 	if ( data && OE_IpaRead( archive, game, name, 0, data, size ) == size &&
-		R_RpgMapInfo( data, size, &info ) ) {
+		R_RpgMapInfo( data, size, !Q_stricmp( game->dir, "d2rpg" ), &info ) ) {
 		Com_Printf( "%s: %s, %d BSP nodes, %d leaves, %d polygons, up to %d vertices per polygon.\n",
 			game->title, name, info.nodes, info.leaves, info.polygons, info.largestPolygon );
 	} else {
@@ -772,7 +772,8 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 		if ( !OE_Range( args[1], size ) || !OE_Range( args[3], tiles * sizeof( oeRpgTile_t ) ) ||
 			!OE_Range( args[5], capacity * sizeof( oeHwQuad_t ) ) )
 			return -1;
-		return R_RpgLeafQuads( VMA( 1 ), size, VMA( 3 ), tiles, VMA( 5 ), capacity );
+		return R_RpgLeafQuads( VMA( 1 ), size, VMA( 3 ), tiles,
+			oe.game && !Q_stricmp( oe.game->dir, "d2rpg" ), VMA( 5 ), capacity );
 	}
 	case OE_TRAP_HW_TEXTURE: {
 		const oeHwTexture_t *d;
@@ -1342,7 +1343,7 @@ void OE_Init( void ) {
 	oe_screen = Cvar_Get( "oe_screen", "", CVAR_ARCHIVE | CVAR_LATCH );	// "": fit the window, "phone": the game's own, or WxH
 	oe_hd = Cvar_Get( "oe_hd", "1", CVAR_ARCHIVE | CVAR_LATCH );	// draw at the window's resolution (DLL module only)
 	oe_hudScale = Cvar_Get( "oe_hudScale", "0", CVAR_ARCHIVE );	// window pixels per game pixel, 0: about the phone's height (read at start)
-	Cvar_Get( "d2wolf_useTinyGL", "1", CVAR_ARCHIVE );	// 1: original view; 0: renderer path for the RPG games
+	Cvar_Get( "d2wolf_useTinyGL", "0", CVAR_ARCHIVE );	// 1: original view; 0: renderer path for the RPG games
 	Cvar_Get( "oe_softkeyBar", "1", CVAR_ARCHIVE );	// the games' bottom soft-key bar (read when a game lays out its screen)
 	Cvar_Get( "oe_seed", "", CVAR_TEMP );
 	Cvar_Get( "oe_bindsVersion", "0", CVAR_ARCHIVE );
@@ -1532,6 +1533,13 @@ static qboolean OE_StartModule( void ) {
 	if ( oe.game->ipaPackages &&
 		( !Q_stricmp( oe.game->dir, "d2rpg" ) || !Q_stricmp( oe.game->dir, "wolf" ) ) ) {
 		compatScreen = Cvar_VariableIntegerValue( "d2wolf_useTinyGL" ) ? qtrue : qfalse;
+		/* The RPG modules can only omit their software 3D pass when the
+		 * client renderer is available. Fall back cleanly on systems without it. */
+		if ( !compatScreen && !CL_HwAvailable() ) {
+			Com_Printf( S_COLOR_YELLOW "%s: renderer path unavailable; using TinyGL compatibility view.\n", oe.game->title );
+			Cvar_Set( "d2wolf_useTinyGL", "1" );
+			compatScreen = qtrue;
+		}
 	}
 	scale = compatScreen ? 1 : OE_ScreenLayout( &w, &h );
 	/* Doom RPG uses the same logical screen layout as Orcs & Elves. The
@@ -1564,6 +1572,45 @@ static qboolean OE_StartModule( void ) {
 		Com_Printf( "%s: %dx%d, %d ms timer\n", oe.game->title, w, h, oe.tickMs );
 	}
 	return qtrue;
+}
+
+/* The RPG's renderer route is chosen when its native module starts. A video
+ * restart can change it without restarting gameplay: the module retains its
+ * app/save state, while rebuilding renderer-owned textures on the next frame. */
+qboolean OE_RpgHardwareActive( void ) {
+	return oe.vm && oe.hw && oe.game && oe.game->ipaPackages &&
+		( !Q_stricmp( oe.game->dir, "d2rpg" ) || !Q_stricmp( oe.game->dir, "wolf" ) );
+}
+
+void OE_VidRestart( void ) {
+	qboolean tinyGL, hardware;
+	if ( !oe.vm || !oe.game || !oe.game->ipaPackages ||
+		( Q_stricmp( oe.game->dir, "d2rpg" ) && Q_stricmp( oe.game->dir, "wolf" ) ) ) {
+		return;
+	}
+	tinyGL = Cvar_VariableIntegerValue( "d2wolf_useTinyGL" ) ? qtrue : qfalse;
+	hardware = !tinyGL && CL_HwAvailable();
+	if ( !hardware ) {
+		tinyGL = qtrue;
+		if ( !Cvar_VariableIntegerValue( "d2wolf_useTinyGL" ) ) {
+			Cvar_Set( "d2wolf_useTinyGL", "1" );
+			Com_Printf( S_COLOR_YELLOW "%s: renderer path unavailable; keeping TinyGL compatibility view.\n", oe.game->title );
+		}
+	}
+	if ( hardware == oe.hw && tinyGL == ( VM_Call( oe.vm, OE_GAME_INFO, OE_INFO_RPG_COMPAT_SCREEN ) != 0 ) ) {
+		/* Even when the mode did not change, a video restart invalidates the
+		 * renderer's texture handles; reload them through the module's next frame. */
+		if ( hardware ) {
+			CL_HwReset();
+			VM_Call( oe.vm, OE_GAME_VIDEO_RESTART, tinyGL );
+		}
+		return;
+	}
+	CL_HwReset();
+	oe.hw = hardware;
+	VM_Call( oe.vm, OE_GAME_VIDEO_RESTART, tinyGL );
+	Com_Printf( "%s: viewport backend is now %s; gameplay state preserved.\n",
+		oe.game->title, hardware ? "id Tech 3 renderer" : "TinyGL compatibility view" );
 }
 
 /* also used after a game error (ERR_DROP); the module is then not asked to shut down */

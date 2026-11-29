@@ -10,6 +10,8 @@
 #include "Game.h"
 #include "Player.h"
 #include "Render.h"
+
+extern int DoomPort_WalkView(int *, int *, unsigned int *);
 #include "oe_hw.h"
 extern void DoomHw_ResetMap(void);
 extern int DoomHw_Active(void);
@@ -1251,11 +1253,14 @@ void Render_render(Render_t* render, int viewx, int viewy, int viewz, unsigned i
 {
 	int sin_, cos_, vx, vy;
 	int freeViewX, freeViewY, freeViewZ, freeViewAngle;
+	int walking = 0;
 	if (Hw_queryFreeView(&freeViewX, &freeViewY, &freeViewZ, &freeViewAngle)) {
 		viewx = freeViewX;
 		viewy = freeViewY;
 		viewz = freeViewZ;
 		viewangle = (unsigned int)((freeViewAngle >> 2) & 255);
+	} else {
+		walking = DoomPort_WalkView(&viewx, &viewy, &viewangle);
 	}
 
 	sin_ = render->sinTable[viewangle & 255];
@@ -1263,7 +1268,7 @@ void Render_render(Render_t* render, int viewx, int viewy, int viewz, unsigned i
 
 	render->animFrameTime = DoomRPG_GetTimeMS();
 
-	if (!render->skipViewNudge) {
+	if (!walking && !render->skipViewNudge) {
 		vx = viewx - ((16 * cos_) >> 16);
 		vy = viewy + ((16 * sin_) >> 16);
 	}

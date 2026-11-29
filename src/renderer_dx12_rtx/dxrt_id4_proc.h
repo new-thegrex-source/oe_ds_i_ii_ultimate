@@ -45,3 +45,9 @@ struct dxrtId4World_t {
 bool DXRT_ParseIdTech4Proc(const char* data, size_t length,
 	dxrtId4World_t* world, std::string* error);
 void DXRT_LoadWorldIdTech4Proc(const char* name);
+void DXRT_ClearIdTech4Lighting();
+bool DXRT_IdTech4LightingActive();
+void DXRT_SubmitIdTech4Lights();
+
+struct DxrtWallSpan { float x,y,dx,dy,low,high; };
+const std::vector<DxrtWallSpan>& DXRT_Oe2Walls();

@@ -37,6 +37,8 @@
   </ImportGroup>
   <PropertyGroup>
     <OutDir>$(OeOutDir)</OutDir>
+    <TargetName Condition="'$(Platform)'=='x64'">oex86_64</TargetName>
+    <TargetName Condition="'$(Platform)'=='Win32'">oex86</TargetName>
     <LocalDebuggerCommandArguments>+set fs_game oe +set vm_oegame 0</LocalDebuggerCommandArguments>
     <LocalDebuggerWorkingDirectory>$(OeOutDir)</LocalDebuggerWorkingDirectory>
     <DebuggerFlavor>WindowsLocalDebugger</DebuggerFlavor>

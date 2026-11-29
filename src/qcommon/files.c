@@ -342,6 +342,11 @@ qboolean FS_PakIsPure( pack_t *pack ) {
 	return qtrue;
 }
 
+static qboolean FS_PakMatchesRenderer( const pack_t *pack ) {
+	return Q_stricmpn( pack->pakBasename, "dx12_rtx_", 9 ) != 0 ||
+	       ( Cvar_VariableIntegerValue( "r_dx12RTXActive" ) &&
+	         Cvar_VariableIntegerValue( "r_id4RayLighting" ) );
+}
 
 /*
 =================
@@ -1029,6 +1034,7 @@ int FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueF
 		for ( search = fs_searchpaths ; search ; search = search->next ) {
 			//
 			if ( search->pack ) {
+				if ( !FS_PakMatchesRenderer( search->pack ) ) continue;
 				hash = FS_HashFileName(filename, search->pack->hashSize);
 			}
 			// is the element a pak file?
@@ -1087,6 +1093,7 @@ int FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueF
 	for ( search = fs_searchpaths ; search ; search = search->next ) {
 		//
 		if ( search->pack ) {
+			if ( !FS_PakMatchesRenderer( search->pack ) ) continue;
 			hash = FS_HashFileName(filename, search->pack->hashSize);
 		}
 		// is the element a pak file?
@@ -1463,6 +1470,7 @@ int	FS_FileIsInPAK(const char *filename, int *pChecksum ) {
 	for ( search = fs_searchpaths ; search ; search = search->next ) {
 		//
 		if (search->pack) {
+			if ( !FS_PakMatchesRenderer( search->pack ) ) continue;
 			hash = FS_HashFileName(filename, search->pack->hashSize);
 		}
 		// is the element a pak file?
@@ -1925,7 +1933,7 @@ char **FS_ListFilteredFiles( const char *path, const char *extension, char *filt
 
 			//ZOID:  If we are pure, don't search for files on paks that
 			// aren't on the pure list
-			if ( !FS_PakIsPure(search->pack) ) {
+			if ( !FS_PakMatchesRenderer(search->pack) || !FS_PakIsPure(search->pack) ) {
 				continue;
 			}
 
@@ -2493,6 +2501,7 @@ void FS_Which_f( void ) {
 	// just wants to see if file is there
 	for ( search = fs_searchpaths ; search ; search = search->next ) {
 		if ( search->pack ) {
+			if ( !FS_PakMatchesRenderer( search->pack ) ) continue;
 			hash = FS_HashFileName(filename, search->pack->hashSize);
 		}
 	// is the element a pak file?

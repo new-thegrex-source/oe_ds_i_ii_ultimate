@@ -16,6 +16,7 @@
  */
 
 #include "game.h"
+#include "oe_vm.h"
 
 /* Signed-byte bob offsets (same table the font uses for wobbling text). */
 #define MOD_WOBBLE_TABLE 0x47168u
@@ -558,8 +559,22 @@ void Canvas_dequeueHelpDialog(Canvas *canvas, int force)
 	int flags = 1;
 	int i;
 
-	if (canvas->numHelpMsgs == 0)
-		return;
+	if (canvas->numHelpMsgs == 0) {
+        if (canvas->lanternHelpPending && canvas->mapId == 1 &&
+            canvas->state == 3 && !Game_isCinematicActive(g_app->game)) {
+            char renderer[8], dark[8], ray[8];
+            canvas->lanternHelpPending = 0;
+            trap_Cvar_VariableStringBuffer("r_dx12RTXActive", renderer, sizeof(renderer));
+            trap_Cvar_VariableStringBuffer("r_oeDarkMode", dark, sizeof(dark));
+            trap_Cvar_VariableStringBuffer("r_id4RayLighting", ray, sizeof(ray));
+            if (renderer[0] == '1' && dark[0] == '1' && ray[0] == '1') {
+                String_setLength(text, 0);
+                String_appendCStr_76f0(text,"Lantern|Press F to take out or put away the lantern. While holding it, your attacks are 15% less likely to hit.");
+                Canvas_showDialog(canvas, NULL, text, 2, 1, 0);
+            }
+        }
+        return;
+    }
 	if (!force && canvas->state != 3 && canvas->state != 0x13 && g_app->game->monstersTurn == 0)
 		return;
 

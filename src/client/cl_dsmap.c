@@ -2097,7 +2097,7 @@ qboolean CL_DsModelOverrideQuad( int source, const oeHwQuad_t *quad, vec3_t view
 	float width, height, modelWidth, modelHeight, factor, cx, cy, cz, c, sn;
 	int tile, angle, i, k;
 	const float unit = 1.0f / 65536.0f;
-	if ( !quad || quad->blend != OE_HWB_OPAQUE ) return qfalse;
+	if ( !quad || (quad->blend & ~OE_HW_BILLBOARD_ORIGIN) != OE_HWB_OPAQUE ) return qfalse;
 	if ( ( (unsigned)source >> 24 ) != OE_HWSRC_SPRITE ) return qfalse;
 	tile = DS_ModelTileForSource( source & 0xffffff );
 	if ( tile < 0 || !DS_ModelTileBounds( tile, box ) ) return qfalse;

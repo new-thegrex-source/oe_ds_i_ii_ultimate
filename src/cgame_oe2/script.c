@@ -15,6 +15,7 @@
  */
 
 #include "game.h"
+#include "brew_door_ops.h"
 
 /* Opcodes 0x3a..0x73 of ScriptThread_executeCommand live in script_ext.c. Same return codes. */
 int ScriptThread_executeExtCommand(ScriptThread *thread, ScriptFrame *frame, int opcode, int arg);
@@ -32,7 +33,7 @@ enum ScriptOpcode {
 	EV_TRIGGER = 0x03,         /* run the event of tile b0,b1 nested; bit31 = random tile in rect */
 	EV_MESSAGE = 0x04,         /* HUD message / cinematic caption (string lo16, mode b2) */
 	EV_PAIN = 0x05,            /* "Pain!" and damage the player by arg */
-	EV_MOVELINE = 0x06,        /* door / moving line ops, all through Game_useDoor */
+	EV_MOVELINE = OE2_OP_MOVELINE,  /* door / moving line ops, all through Game_useDoor */
 	EV_SHOW = 0x07,            /* show sprite lo16 with frame b2, z = b3 - 0x20 */
 	EV_DIALOG = 0x08,          /* dialog/help text hi16, style b0, flags b1; yields */
 	EV_GIVEMAP = 0x09,         /* reveal automap rect (x b3, y b2, w b1, h b0) */
@@ -41,9 +42,9 @@ enum ScriptOpcode {
 	EV_LOCK = 0x0c,
 	EV_UNLOCK = 0x0d,
 	EV_TOGGLELOCK = 0x0e,
-	EV_OPENLINE = 0x0f,
-	EV_CLOSELINE = 0x10,
-	EV_MOVELINE2 = 0x11,
+	EV_OPENLINE = OE2_OP_OPENLINE,
+	EV_CLOSELINE = OE2_OP_CLOSELINE,
+	EV_MOVELINE2 = OE2_OP_MOVELINE2,
 	EV_HIDE = 0x12,            /* hide sprite lo16; bit31 = every sprite on tile b0,b1 (filter tile b2) */
 	EV_NEXTSTATE = 0x13,
 	EV_PREVSTATE = 0x14,

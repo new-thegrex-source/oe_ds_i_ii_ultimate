@@ -15,6 +15,7 @@
  * STEXELS.txt,      with that number (the digits of the key; see OE_HWSRC) is
  * FTEXELS.txt       drawn on the GPU from path, again any size. The game's own
  *                   renderer and rules keep the original texels.
+ * sprite2model.txt  "SPRITE193=models/path.md3": replace a world sprite with an MD3.
  *
  * Lines starting with //, # or ; are comments. The files are read again when a
  * game starts and when fs_usepk3 changes. Also here: oe_useidtech3fonts 1
@@ -43,6 +44,7 @@ static overrideList_t	resOverrides;
 static overrideList_t	soundOverrides;
 static overrideList_t languageOverrides;
 static overrideList_t dsTexelOverrides;
+static overrideList_t spriteModels;
 static overrideList_t	texelOverrides[4];	/* by OE_HWSRC_* */
 static cvar_t			*oe_useidtech3fonts;
 static cvar_t			*s_oe_sndOverride;
@@ -232,6 +234,7 @@ static void OE_ResRead( void ) {
 		Com_Printf( "s_oe_sndOverride: disabled; using original BAR/MOD sounds\n" );
 	}
     OE_ResReadList("DSTEXELS.txt", &dsTexelOverrides, OE_DsTexelKeyOf);
+	OE_ResReadList( "sprite2model.txt", &spriteModels, OE_TexelKeyOf );
     OE_ResFreeList(&languageOverrides);
     if (Cvar_VariableIntegerValue("fs_externalLocalization"))
         OE_ResReadList("localization/overrides.txt", &languageOverrides, OE_ResKeyOf);
@@ -254,6 +257,7 @@ void OE_ResShutdown( void ) {
 	OE_ResFreeList( &resOverrides );
 	OE_ResFreeList( &soundOverrides );
     OE_ResFreeList(&dsTexelOverrides);
+	OE_ResFreeList( &spriteModels );
     OE_ResFreeList(&languageOverrides);
 	for ( k = 0; k < 4; k++ ) {
 		OE_ResFreeList( &texelOverrides[k] );
@@ -317,6 +321,20 @@ const char *OE_TexelOverride( int source ) {
 		return NULL;
 	}
 	return OE_ResLookup( &texelOverrides[kind], source & 0xffffff );
+}
+
+const char *OE_SpriteModelOverride( int source ) {
+	if ( ((source >> 24) & 0xff) != OE_HWSRC_SPRITE ) {
+		return NULL;
+	}
+	return OE_ResLookup( &spriteModels, source & 0xffffff );
+}
+
+void OE_RegisterSpriteModelOverrides( qhandle_t (*registerModel)(const char *) ) {
+	int i;
+	for ( i = 0; i < spriteModels.count; i++ ) {
+		registerModel( spriteModels.list[i].path );
+	}
 }
 
 /* ---------------------------------------------------------------- pictures */

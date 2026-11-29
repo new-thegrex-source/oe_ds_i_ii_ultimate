@@ -101,6 +101,8 @@ void Menu_startGame(Menu *menu, int newGame)
 		menu->savedIndexes[i * 2] = 0;
 	}
 	Player_reset(pl, 1);
+    trap_Cvar_Set("oe_lantern", "0");
+    cv->lanternHelpPending = 1;
 	pl->totalDeaths = 0;
 	pl->helpBitmask = 0;
 	pl->invHelpBitmask = 0;
@@ -217,9 +219,18 @@ static int selectOptions(Menu *menus, int item)
 	if (ms->menu == 0x11 && item == ms->numItems - 1) return 80;
 
 	/* port: the engine's settings after the game's rows (cgame_common/oe_options.c) */
-	if (item >= (cv->exclusiveFeedback == 0 ? 4 : 3)) {
-		int row = item - (cv->exclusiveFeedback == 0 ? 4 : 3);
-		if (Options_select(row)) {
+	int firstOption = (ms->menu == 0x140 || ms->menu == 0x141) ? 1 : (cv->exclusiveFeedback == 0 ? 4 : 3);
+    if (item >= firstOption) {
+        int row = item - firstOption;
+        int result = Options_select(row);
+        if (result == 2)
+            return ms->menu == 0x66 ? 0x141 : 0x140;
+        if (result == 3) {
+            const int scroll = ms->scrollIndex;
+            Menu_initMenu(menus, ms->menu);
+            ms->selectedIndex = item;
+            ms->scrollIndex = scroll;
+        } else if (result == 1) {
 			char label[32], value[16];
 			Options_row(row, label, value);
 			String_setLength(&ms->items[item].text2, 0);
@@ -786,6 +797,8 @@ int Menus_select(Menu *menus, int menuId, int item)
 
 	case 0x11:
 	case 0x66:
+    case 0x140:
+    case 0x141:
 		return selectOptions(menus, item);
 
 	case 0x12:
@@ -796,11 +809,11 @@ int Menus_select(Menu *menus, int menuId, int item)
 		return 0;
 
 	case 0x14: /* enable sound? */
-		if (action == 1) {
-			app->sndSys->enabled = 1;
-			if (cv->exclusiveFeedback != 0)
-				cv->vibrateEnabled = 0;
-		}
+		app->sndSys->enabled = (action == 1);
+		if (!app->sndSys->enabled)
+			Sound_stopAll(app->sndSys);
+		else if (cv->exclusiveFeedback != 0)
+			cv->vibrateEnabled = 0;
 		return 3;
 
 	case 0x15: /* save game? */

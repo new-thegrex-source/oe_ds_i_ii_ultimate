@@ -53,6 +53,7 @@ struct dxrVertex_t
 	vec4_t vtinfo;
 	vec4_t tangent;
 	vec4_t binormal;
+	vec4_t materialTile = {};
 };
 
 struct dxrSurface_t
@@ -119,9 +120,6 @@ void									  GL_CreateInstanceInfo( D3D12_CPU_DESCRIPTOR_HANDLE& srvPtr );
 void									  GL_FindMegaTile( const char* name, float* x, float* y, float* width, float* height );
 void									  GL_FindMegaTile( const char* name, float& x, float& y, float& width, float& height );
 
-void									  GL_InitCompositePass( tr_texture* albedoPass, tr_texture* lightPass, tr_texture* compositeStagingPass, tr_texture* compositePass, tr_texture* uiTexturePass );
-void									  GL_CompositePass(
-										 tr_texture* albedoPass, tr_texture* lightPass, tr_texture* compositeStagingPass, tr_texture* compositePas, ID3D12GraphicsCommandList4* cmdList, ID3D12CommandAllocator* commandAllocator );
 void							GL_InitLightInfoBuffer( D3D12_CPU_DESCRIPTOR_HANDLE& srvPtr );
 extern tr_renderer*				renderer;
 extern std::vector<dxrVertex_t> sceneVertexes;
@@ -148,7 +146,7 @@ void					 GL_Upload32( int textureId, unsigned* data, int width, int height, int
 tr_texture*				 GL_GetUITexture( int textureId );
 void					 GL_AddUITexturedQuad( float x, float y, float w, float h,
 	float s1, float t1, float s2, float t2, tr_texture* texture, const float* color );
-void					 GL_AddUITriangles( int numVerts, const float* xywstcolor, tr_texture* texture, float alphaTest, bool clamp );
+void					 GL_AddUITriangles( int numVerts, const float* xywstcolor, tr_texture* texture, float alphaTest, bool clamp, bool additive, const float *lightUV, const float *viewUV, bool testModelDepth );
 
 extern int			 r_invalidateDXRData;
 

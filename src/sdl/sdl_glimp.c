@@ -66,6 +66,105 @@ typedef enum
 SDL_Window *SDL_window = NULL;
 static char sys_windowTitle[ 128 ] = CLIENT_WINDOW_TITLE;
 static SDL_GLContext SDL_glContext = NULL;
+static GLuint fxaaProgram, fxaaTexture;
+static int fxaaWidth, fxaaHeight;
+static qboolean fxaaInitialized;
+static void (APIENTRYP fxaaUseProgram)(GLuint);
+static void (APIENTRYP fxaaUniform2f)(GLint, GLfloat, GLfloat);
+static GLint fxaaPixel;
+
+static void GLimp_InitFXAA(void)
+{
+    GLuint (APIENTRYP createShader)(GLenum) = SDL_GL_GetProcAddress("glCreateShader");
+    void (APIENTRYP shaderSource)(GLuint, GLsizei, const char **, const GLint *) = SDL_GL_GetProcAddress("glShaderSource");
+    void (APIENTRYP compileShader)(GLuint) = SDL_GL_GetProcAddress("glCompileShader");
+    GLuint (APIENTRYP createProgram)(void) = SDL_GL_GetProcAddress("glCreateProgram");
+    void (APIENTRYP attachShader)(GLuint, GLuint) = SDL_GL_GetProcAddress("glAttachShader");
+    void (APIENTRYP linkProgram)(GLuint) = SDL_GL_GetProcAddress("glLinkProgram");
+    void (APIENTRYP getProgramiv)(GLuint, GLenum, GLint *) = SDL_GL_GetProcAddress("glGetProgramiv");
+    GLint (APIENTRYP getUniformLocation)(GLuint, const char *) = SDL_GL_GetProcAddress("glGetUniformLocation");
+    void (APIENTRYP deleteShader)(GLuint) = SDL_GL_GetProcAddress("glDeleteShader");
+    GLuint shader, program;
+    GLint linked;
+    const char *source =
+        "#version 120\n"
+        "uniform sampler2D frame; uniform vec2 pixel;\n"
+        "float l(vec3 c){return dot(c,vec3(.299,.587,.114));}\n"
+        "void main(){vec2 uv=gl_FragCoord.xy*pixel; vec3 m=texture2D(frame,uv).rgb;"
+        "float a=l(texture2D(frame,uv+pixel*vec2(-1,-1)).rgb), b=l(texture2D(frame,uv+pixel*vec2(1,-1)).rgb),"
+        "c=l(texture2D(frame,uv+pixel*vec2(-1,1)).rgb), d=l(texture2D(frame,uv+pixel).rgb);"
+        "float lo=min(l(m),min(min(a,b),min(c,d))), hi=max(l(m),max(max(a,b),max(c,d)));"
+        "if(hi-lo<max(.0312,hi*.125)){gl_FragColor=vec4(m,1);return;}"
+        "vec2 dir=vec2(-a-b+c+d,a+c-b-d);"
+        "dir=clamp(dir/(min(abs(dir.x),abs(dir.y))+max((a+b+c+d)*.03125,.0078125)),-8.,8.)*pixel;"
+        "vec3 A=.5*(texture2D(frame,uv-dir/6.).rgb+texture2D(frame,uv+dir/6.).rgb);"
+        "vec3 B=.5*A+.25*(texture2D(frame,uv-dir*.5).rgb+texture2D(frame,uv+dir*.5).rgb);"
+        "gl_FragColor=vec4(l(B)<lo||l(B)>hi?A:B,1);}";
+    fxaaInitialized = qtrue;
+    fxaaUseProgram = SDL_GL_GetProcAddress("glUseProgram");
+    fxaaUniform2f = SDL_GL_GetProcAddress("glUniform2f");
+    if (!createShader || !shaderSource || !compileShader || !createProgram || !attachShader ||
+        !linkProgram || !getProgramiv || !getUniformLocation || !deleteShader || !fxaaUseProgram || !fxaaUniform2f)
+        return;
+    shader = createShader(0x8B30); /* GL_FRAGMENT_SHADER */
+    shaderSource(shader, 1, &source, NULL);
+    compileShader(shader);
+    program = createProgram();
+    attachShader(program, shader);
+    linkProgram(program);
+    deleteShader(shader);
+    getProgramiv(program, 0x8B82, &linked); /* GL_LINK_STATUS */
+    if (!linked) {
+        ri.Printf(PRINT_WARNING, "FXAA: OpenGL shader could not be linked\n");
+        return;
+    }
+    fxaaProgram = program;
+    fxaaPixel = getUniformLocation(program, "pixel");
+    qglGenTextures(1, &fxaaTexture);
+}
+
+static void GLimp_ApplyFXAA(void)
+{
+    int width = glConfig.vidWidth, height = glConfig.vidHeight;
+    GLint matrixMode;
+    if (!fxaaInitialized) GLimp_InitFXAA();
+    if (!fxaaProgram || width <= 0 || height <= 0) return;
+    qglPushAttrib(GL_ALL_ATTRIB_BITS);
+    if (qglActiveTextureARB) qglActiveTextureARB(GL_TEXTURE0_ARB);
+    qglBindTexture(GL_TEXTURE_2D, fxaaTexture);
+    if (fxaaWidth != width || fxaaHeight != height) {
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        qglCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, width, height, 0);
+        fxaaWidth = width;
+        fxaaHeight = height;
+    } else {
+        qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+    }
+    qglViewport(0, 0, width, height);
+    qglDisable(GL_DEPTH_TEST);
+    qglDisable(GL_SCISSOR_TEST);
+    qglDisable(GL_BLEND);
+    qglDisable(GL_ALPHA_TEST);
+    qglDisable(GL_CULL_FACE);
+    qglDisable(GL_STENCIL_TEST);
+    qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    qglGetIntegerv(GL_MATRIX_MODE, &matrixMode);
+    qglMatrixMode(GL_PROJECTION); qglPushMatrix(); qglLoadIdentity();
+    qglMatrixMode(GL_MODELVIEW); qglPushMatrix(); qglLoadIdentity();
+    fxaaUseProgram(fxaaProgram);
+    fxaaUniform2f(fxaaPixel, 1.0f / width, 1.0f / height);
+    qglBegin(GL_QUADS);
+    qglVertex2f(-1,-1); qglVertex2f(1,-1); qglVertex2f(1,1); qglVertex2f(-1,1);
+    qglEnd();
+    fxaaUseProgram(0);
+    qglPopMatrix();
+    qglMatrixMode(GL_PROJECTION); qglPopMatrix();
+    qglMatrixMode(matrixMode);
+    qglPopAttrib();
+}
 
 cvar_t *r_allowSoftwareGL; // Don't abort out if a hardware visual can't be obtained
 cvar_t *r_allowResize; // make window resizable
@@ -93,7 +192,10 @@ void GLimp_Shutdown( void )
 
 	if( SDL_glContext )
 	{
-		SDL_GL_DeleteContext( SDL_glContext );
+		fxaaInitialized = qfalse;
+        fxaaProgram = fxaaTexture = 0;
+        fxaaWidth = fxaaHeight = 0;
+        SDL_GL_DeleteContext( SDL_glContext );
 		SDL_glContext = NULL;
 	}
 	if( SDL_window )
@@ -847,7 +949,9 @@ void GLimp_EndFrame( void )
 	// don't flip if drawing to front buffer
 	if ( Q_stricmp( r_drawBuffer->string, "GL_FRONT" ) != 0 )
 	{
-		SDL_GL_SwapWindow( SDL_window );
+		if (ri.Cvar_Get("r_useFXAA","0",CVAR_ARCHIVE)->integer)
+            GLimp_ApplyFXAA();
+        SDL_GL_SwapWindow( SDL_window );
 	}
 
 	if( r_fullscreen->modified )

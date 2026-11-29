@@ -1595,6 +1595,8 @@ void DoomCanvas_sorryState(DoomCanvas_t* doomCanvas)
 	DoomCanvas_drawString2(doomCanvas, doomCanvas->printMsg, doomCanvas->SCR_CX - 64, doomCanvas->SCR_CY - 40, 0, -1);
 }
 
+extern int DoomPort_StepCostsTurn(void);
+
 void DoomCanvas_finishMovement(DoomCanvas_t* doomCanvas)
 {
 	Game_executeTile(doomCanvas->game, doomCanvas->destX, doomCanvas->destY, 
@@ -1603,7 +1605,8 @@ void DoomCanvas_finishMovement(DoomCanvas_t* doomCanvas)
 	DoomCanvas_checkFacingEntity(doomCanvas);
 	DoomCanvas_uncoverAutomap(doomCanvas);
 	Game_touchTile(doomCanvas->game, doomCanvas->destX, doomCanvas->destY, true);
-	Game_advanceTurn(doomCanvas->game);
+	if (DoomPort_StepCostsTurn())
+		Game_advanceTurn(doomCanvas->game);
 }
 
 void DoomCanvas_finishRotation(DoomCanvas_t* doomCanvas)

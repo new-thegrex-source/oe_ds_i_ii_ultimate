@@ -13,12 +13,14 @@ extern void DoomPort_GetViewportRect(int *x, int *y, int *w, int *h);
 static int hwTextures[1024];
 static int hwFlats[24];
 static int hwSprites[2048];
+static int hwSkyTexture;
 
 void DoomHw_ResetMap(void)
 {
 	memset(hwTextures, 0, sizeof(hwTextures));
 	memset(hwFlats, 0, sizeof(hwFlats));
 	memset(hwSprites, 0, sizeof(hwSprites));
+	hwSkyTexture = 0;
 	Hw_resetTextures();
 }
 
@@ -70,6 +72,57 @@ static int DoomHw_Flat(Render_t *r, int flat)
 	           OE_HWSRC(OE_HWSRC_FLAT, media), r->mediaPlanes[flat], NULL, NULL);
 	hwFlats[flat] = id;
 	return id;
+}
+
+/* The software renderer fills the background with the map's ceiling color.
+ * Keep that fallback in the GPU view, which skips the software clear. */
+static int DoomHw_SkyTexture(Render_t *r)
+{
+	unsigned int red = 0, green = 0, blue = 0;
+	unsigned short color;
+	int samples = 0, x, step, width = r->screenWidth > 0 ? r->screenWidth : 1;
+	if (!r->ceilingColor)
+		return 0;
+	step = width > 32 ? width / 32 : 1;
+	for (x = 0; x < width; x += step) {
+		unsigned short c = (unsigned short)r->ceilingColor[x];
+		red += (c >> 11) & 31;
+		green += (c >> 5) & 63;
+		blue += c & 31;
+		samples++;
+	}
+	if (!samples)
+		return 0;
+	color = (unsigned short)(((red / samples) << 11) | ((green / samples) << 5) | (blue / samples));
+	if (!hwSkyTexture)
+		hwSkyTexture = Hw_allocTexture();
+	if (hwSkyTexture)
+		Hw_texture(hwSkyTexture, OE_HWTEX_RGB565, 1, 1, OE_HWTEX_REPEAT, 0, &color, NULL, NULL);
+	return hwSkyTexture;
+}
+
+static void DoomHw_AddSky(Render_t *r)
+{
+	const int distance = 4096, halfWidth = 4096, halfHeight = 4096;
+	int tex = DoomHw_SkyTexture(r);
+	int cx, cy, cz, hx, hy;
+	oeHwQuad_t *q;
+	if (!tex || !(q = Hw_addQuad(tex, OE_HWB_OPAQUE, 255)))
+		return;
+	/* Doom coordinates use +Y south; the engine flips Y when submitting. */
+	cx = (r->viewX << 16) + r->viewCos * distance;
+	cy = (r->viewY << 16) - r->viewSin * distance;
+	cz = r->viewZ << 16;
+	hx = r->viewSin * halfWidth;
+	hy = r->viewCos * halfWidth;
+	q->xyz[0][0] = cx - hx; q->xyz[0][1] = cy - hy; q->xyz[0][2] = cz - (halfHeight << 16);
+	q->xyz[1][0] = cx + hx; q->xyz[1][1] = cy + hy; q->xyz[1][2] = cz - (halfHeight << 16);
+	q->xyz[2][0] = cx + hx; q->xyz[2][1] = cy + hy; q->xyz[2][2] = cz + (halfHeight << 16);
+	q->xyz[3][0] = cx - hx; q->xyz[3][1] = cy - hy; q->xyz[3][2] = cz + (halfHeight << 16);
+	q->st[0][0] = q->st[0][1] = 0;
+	q->st[1][0] = 1 << 16; q->st[1][1] = 0;
+	q->st[2][0] = q->st[2][1] = 1 << 16;
+	q->st[3][0] = 0; q->st[3][1] = 1 << 16;
 }
 
 static int DoomHw_SpriteTexture(Render_t *r, int media)
@@ -158,6 +211,7 @@ void DoomHw_BeginFrame(Render_t *r, int x, int y, int z, unsigned int angle)
 	s->ceilZ = DOOM_HW_CEILING_Z << 16;
 	DoomPort_GetViewportRect(&vx, &vy, &vw, &vh);
 	Hw_setRect(vx, vy, vw, vh);
+	DoomHw_AddSky(r);
 	tiles = Hw_flatTiles();
 	for (i = 0; i < 2048; i++) {
 		int flat;
@@ -186,10 +240,18 @@ void DoomHw_Line(Render_t *r, Line_t *line)
 		reverse = line->vert1.z > line->vert2.z;
 		if (reverse) { int tmp = s1; s1 = s2; s2 = tmp; }
 		blend = DoomHw_SpriteBlend(r->spanMode, &alpha);
-		Hw_wall(tex, blend, alpha,
-		        line->vert1.x << 16, line->vert1.y << 16,
-		        line->vert2.x << 16, line->vert2.y << 16,
-		        (DOOM_HW_WALL_HEIGHT - 88) * 65536, DOOM_HW_WALL_HEIGHT << 16, s1, s2, 0, 1 << 16);
+		{
+			int x2 = line->vert2.x, y2 = line->vert2.y;
+			/* Sprite columns cover texel-wide spans; include the final column edge. */
+			if (line->vert1.x == line->vert2.x && line->vert1.y != line->vert2.y)
+				y2 += line->vert2.y > line->vert1.y ? 1 : -1;
+			else if (line->vert1.y == line->vert2.y && line->vert1.x != line->vert2.x)
+				x2 += line->vert2.x > line->vert1.x ? 1 : -1;
+			Hw_wall(tex, blend, alpha,
+			        line->vert1.x << 16, line->vert1.y << 16,
+			        x2 << 16, y2 << 16,
+			        (DOOM_HW_WALL_HEIGHT - 88) * 65536, DOOM_HW_WALL_HEIGHT << 16, s1, s2, 0, 1 << 16);
+		}
 		return;
 	}
 	tex = DoomHw_Texture(r, line->texture);
@@ -218,7 +280,7 @@ void DoomHw_Billboard(Render_t *r, int x, int y, const Line_t *line, int left, i
 	if (line->flags & DOOM_HW_LINE_SPRITE) {
 		tex = DoomHw_SpriteTexture(r, line->texture);
 		s1 = (left + 32) * 65536 / 88;
-		s2 = (right + 32) * 65536 / 88;
+		s2 = (right + 33) * 65536 / 88;
 		bottom = (DOOM_HW_WALL_HEIGHT - 88) * 65536;
 	} else {
 		tex = DoomHw_Texture(r, line->texture);
@@ -228,7 +290,7 @@ void DoomHw_Billboard(Render_t *r, int x, int y, const Line_t *line, int left, i
 	}
 	blend = DoomHw_SpriteBlend(r->spanMode, &alpha);
 	Hw_wall(tex, blend, alpha, cx + left * sn, cy + left * cs,
-	        cx + right * sn, cy + right * cs, bottom,
+	        cx + (right + 1) * sn, cy + (right + 1) * cs, bottom,
 	        DOOM_HW_WALL_HEIGHT << 16, s1, s2, 0, 65536);
 }
 

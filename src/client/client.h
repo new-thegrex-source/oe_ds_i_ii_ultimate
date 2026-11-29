@@ -80,6 +80,8 @@ void		CL_Shutdown( void );
 void		CL_Frame( int msec );
 void		CL_StartHunkUsers( qboolean rendererOnly );
 void		CL_Vid_Restart_f( void );
+qboolean	CL_ReloadRendererWorld( const char *name );
+void		OE_VidRestart( void );
 void		CL_ShutdownRef( void );
 void		CL_InitRef( void );
 qboolean	CL_GameVisible( void );
