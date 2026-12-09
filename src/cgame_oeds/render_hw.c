@@ -318,6 +318,20 @@ void RenderHw_beginFrame(Render *render)
 				(dsSprites[n].info & 0x40000) ? 0x200 : 0;
 			dsSprites[n].alpha = 31;
 			dsSprites[n].scale = sp->scale ? sp->scale : 0x40;
+			if (sp->ent && sp->ent->def) {
+				const EntityDef *def = sp->ent->def;
+				const char *name = def->name ? def->name : "";
+				if (def->eType == 8 || strstr(name, "Torch") || strstr(name, "Sconce") ||
+				    strstr(name, "Brazier") || strstr(name, "Campfire")) {
+					int x = sp->x, y = sp->y;
+					if (dsSprites[n].info & 0x78000) {
+						const int facing = dsSprites[n].angle;
+						x += facing == 0 ? 9 : facing == 512 ? -9 : 0;
+						y += facing == 256 ? 9 : facing == 768 ? -9 : 0;
+					}
+					Hw_addLight(x, y, sp->z + 9, 208, 255, 160, 86, 240);
+				}
+			}
 			n++;
 		}
 		/* doors: DS 0x0204b6f4 draws a line with texture 0x10..0x1f (not moving, flags 2 / 0x40000 /

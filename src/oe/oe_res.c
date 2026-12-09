@@ -39,13 +39,14 @@ typedef struct {
 } overrideList_t;
 
 static const bar_t		*resBar;
-static qboolean			resQvm;
 static overrideList_t	resOverrides;
 static overrideList_t	soundOverrides;
 static overrideList_t languageOverrides;
 static overrideList_t dsTexelOverrides;
-static overrideList_t spriteModels;
+static overrideList_t spriteModels, dsSpriteModels;
 static overrideList_t	texelOverrides[4];	/* by OE_HWSRC_* */
+static overrideList_t	mapWalls, mapFlats, mapSprites;
+static char mapTexelStem[MAX_QPATH];
 static cvar_t			*oe_useidtech3fonts;
 static cvar_t			*s_oe_sndOverride;
 
@@ -198,9 +199,19 @@ static void OE_ClearHdSprites(void){
     memset(hdSprites,0,sizeof(hdSprites));hdSpriteStamp=0;
 }
 int OE_HdSprite(const oeHdSprite_t *cmd,unsigned short *dst){
-    const char *path=OE_TexelOverride(cmd->source);int i,slot=0;
+    const qboolean dlcBreath = (cmd->source >> 24) == OE_HWSRC_DLC01_BREATH;
+    const int frame = cmd->source & 0xffffff;
+    const char *path;
+    int i,slot=0;
     hdSpriteCache_t *cache;
-    if(!path||!path[0]||resQvm)return 0;
+    if (dlcBreath) {
+        if (frame > 1 || Q_stricmp(FS_DlcModuleName(), "cgame_oe2_DLC01")) return 0;
+        path = frame ? "Textures/DLC01/OE1/Dragon/SPRITE267.png" :
+                       "Textures/DLC01/OE1/Dragon/SPRITE266.png";
+    } else {
+        path = OE_TexelOverride(cmd->source);
+    }
+    if (!path || !path[0]) return 0;
     for(i=0;i<16;i++){
         if(hdSprites[i].source==cmd->source){slot=i;break;}
         if(hdSprites[i].stamp<hdSprites[slot].stamp)slot=i;
@@ -235,6 +246,7 @@ static void OE_ResRead( void ) {
 	}
     OE_ResReadList("DSTEXELS.txt", &dsTexelOverrides, OE_DsTexelKeyOf);
 	OE_ResReadList( "sprite2model.txt", &spriteModels, OE_TexelKeyOf );
+	OE_ResReadList( "ds_sprite2model.txt", &dsSpriteModels, OE_TexelKeyOf );
     OE_ResFreeList(&languageOverrides);
     if (Cvar_VariableIntegerValue("fs_externalLocalization"))
         OE_ResReadList("localization/overrides.txt", &languageOverrides, OE_ResKeyOf);
@@ -243,21 +255,22 @@ static void OE_ResRead( void ) {
 	}
 }
 
-void OE_ResInit( const bar_t *bar, qboolean qvm ) {
+void OE_ResInit( const bar_t *bar ) {
 	oe_useidtech3fonts = Cvar_Get( "oe_useidtech3fonts", "0", CVAR_ARCHIVE | CVAR_LATCH );
 	s_oe_sndOverride = Cvar_Get( "s_oe_sndOverride", "0", CVAR_ARCHIVE | CVAR_LATCH );
 	resBar = bar;
-	resQvm = qvm;
 	OE_ResRead();
 }
 
 void OE_ResShutdown( void ) {
+	OE_ResSetMapTexels(NULL);
     OE_ClearHdSprites();
 	int k;
 	OE_ResFreeList( &resOverrides );
 	OE_ResFreeList( &soundOverrides );
     OE_ResFreeList(&dsTexelOverrides);
 	OE_ResFreeList( &spriteModels );
+	OE_ResFreeList( &dsSpriteModels );
     OE_ResFreeList(&languageOverrides);
 	for ( k = 0; k < 4; k++ ) {
 		OE_ResFreeList( &texelOverrides[k] );
@@ -273,6 +286,7 @@ void OE_ResShutdown( void ) {
 
 void OE_FilesChanged( void ) {
 	if ( resBar ) {
+		OE_ClearHdSprites();
 		OE_ResRead();
 		CL_HwTexturesChanged();
 	}
@@ -317,17 +331,45 @@ qboolean OE_ResWantsHd( void ) {
 
 const char *OE_TexelOverride( int source ) {
 	int kind = ( source >> 24 ) & 0xff;
+	const char *path = NULL;
 	if ( kind < OE_HWSRC_WALL || kind > OE_HWSRC_FLAT ) {
 		return NULL;
 	}
-	return OE_ResLookup( &texelOverrides[kind], source & 0xffffff );
+	if (kind == OE_HWSRC_WALL) path = OE_ResLookup(&mapWalls, source & 0xffffff);
+	else if (kind == OE_HWSRC_FLAT) path = OE_ResLookup(&mapFlats, source & 0xffffff);
+	else if (kind == OE_HWSRC_SPRITE) path = OE_ResLookup(&mapSprites, source & 0xffffff);
+	return path ? path : OE_ResLookup( &texelOverrides[kind], source & 0xffffff );
+}
+
+void OE_ResSetMapTexels(const char *stem) {
+	int hadSpriteOverrides = mapSprites.count;
+	if (!stem) stem = "";
+	if (!Q_stricmp(stem, mapTexelStem)) return;
+	OE_ResFreeList(&mapWalls);
+	OE_ResFreeList(&mapFlats);
+	OE_ResFreeList(&mapSprites);
+	Q_strncpyz(mapTexelStem, stem, sizeof(mapTexelStem));
+	if (*stem) {
+		OE_ResReadList(va("maps/%s/WTEXELS.txt", stem), &mapWalls, OE_TexelKeyOf);
+		OE_ResReadList(va("maps/%s/FTEXELS.txt", stem), &mapFlats, OE_TexelKeyOf);
+		OE_ResReadList(va("maps/%s/STEXELS.txt", stem), &mapSprites, OE_TexelKeyOf);
+	}
+	if (hadSpriteOverrides || mapSprites.count) OE_ClearHdSprites();
+}
+
+const char *OE_DsSpriteModelOverride( int texel ) {
+	return OE_ResLookup(&dsSpriteModels, texel);
 }
 
 const char *OE_SpriteModelOverride( int source ) {
 	if ( ((source >> 24) & 0xff) != OE_HWSRC_SPRITE ) {
 		return NULL;
 	}
-	return OE_ResLookup( &spriteModels, source & 0xffffff );
+	if (OE_ResLookup(&mapSprites,source & 0xffffff)) return NULL;
+	{
+		const char *custom = OE_ResLookup(&spriteModels,source & 0xffffff);
+		return custom ? custom : OE_DsSpriteModelOverride(source & 0xffffff);
+	}
 }
 
 void OE_RegisterSpriteModelOverrides( qhandle_t (*registerModel)(const char *) ) {
@@ -650,9 +692,6 @@ static unsigned short *OE_ResMakeImage( int resId, int t, int *outW, int *outH )
 qboolean OE_ResImage( int resId, int scale, unsigned short *out, int maxPixels, int *w, int *h ) {
 	if ( !resBar || !OE_ResIsImage( resId ) ) {
 		return qfalse;
-	}
-	if ( resQvm ) {
-		scale = 1;	/* the bytecode draws the game screen, the window magnifies it */
 	}
 	if ( scale < 1 || scale > 16 ) {
 		scale = 1;

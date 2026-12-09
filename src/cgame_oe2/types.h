@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include "brew_shim.h"
+#include "oe_public.h"
 
 typedef struct String String;
 typedef struct Random Random;
@@ -705,10 +706,14 @@ struct Canvas {
 	String textArgs[6];                            /* +0xe48 */
 	int32_t textIntArgs[6];                        /* +0xea8 */
 	int32_t numTextArgs;                           /* +0xec0 */
-	char *strData[20];                             /* +0xec4 */
-	int32_t strDataSize[20];                       /* +0xf14 */
-	int16_t *strOffsets[20];                       /* +0xf64 */
-	int32_t strCount[20];                          /* +0xfb4 */
+	char *strData[OE2_DLC_LAST_MAP + OE2_DLC_STRING_OFFSET + 1];
+	int32_t strDataSize[OE2_DLC_LAST_MAP + OE2_DLC_STRING_OFFSET + 1];
+	int16_t *strOffsets[OE2_DLC_LAST_MAP + OE2_DLC_STRING_OFFSET + 1];
+	int32_t strCount[OE2_DLC_LAST_MAP + OE2_DLC_STRING_OFFSET + 1];
+	int32_t pendingDlcNotice;                      /* startup bytecode index + 1 */
+	int32_t dialogDlcBanner;                       /* map string index + 1 */
+	char exitNames[OE2_DLC_LAST_MAP][64];
+	int32_t dlc01NextText, dlc01TextCount, dlc01ArrivalChecked;
 };
 
 /* original size 0x161060 */
@@ -737,7 +742,7 @@ struct Render {
 	int32_t f58;                                   /* +0x58 */
 	Node nodes[400];                               /* +0x5c */
 	int32_t numNodes;                              /* +0x389c */
-	Line lines[750];                               /* +0x38a0 entity info index is 1-based (Render+0x3880+i*0x20) */
+	Line lines[1200];                              /* also fits the converted OE1 BREW entrance */
 	int32_t numLines;                              /* +0x9660 */
 	Sprite sprites[800];                           /* +0x9664 1-based from entities (Render+0x9634+i*0x30) */
 	int32_t numMapSprites;                         /* +0x12c64 */
@@ -927,6 +932,7 @@ struct Player {
 	GameSprite *familiarSprite;                    /* +0x268 body left behind while familiar (sprite scale 0x40/0x20) */
 	int32_t lockpickTries;                         /* +0x26c */
 	int32_t f270;                                  /* +0x270 */
+	uint32_t dlc01Quest;
 };
 
 /* original size 0xbbf4 */
@@ -1195,6 +1201,7 @@ struct MenuSystem {
 	int32_t bgKeys[36];                            /* +0x17a0 12 x {x, y, duration} */
 	int32_t bgKeyIdx;                              /* +0x1830 */
 	int32_t bgNextKey;                             /* +0x1834 */
+	int customMapPage;
 };
 
 /* original size 0x914 */

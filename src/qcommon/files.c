@@ -215,6 +215,8 @@ typedef struct {
 	unzFile			handle;						// handle to zip file
 	int				checksum;					// regular checksum
 	int				pure_checksum;				// checksum for pure
+	qboolean		dlc;						// selected Orcs & Elves expansion
+	qboolean		dlcModules;
 	int				numfiles;					// number of files in pk3
 	int				referenced;					// referenced file flags
 	int				hashSize;					// hash table size (power of 2)
@@ -342,7 +344,105 @@ qboolean FS_PakIsPure( pack_t *pack ) {
 	return qtrue;
 }
 
+#if defined(_WIN64)
+// Editor reads include the RTX map and material packs regardless of the active renderer.
+// Limit this to the thread and the duration of the SDK callback.
+static __declspec(thread) qboolean fs_editorRead;
+
+static unzFile FS_EditorOpenSDK(void) {
+	const char *paths[] = { fs_homepath->string, fs_basepath->string };
+	const char *directories[] = { "tools", "SDK" };
+	int i, j;
+	for (i = 0; i < ARRAY_LEN(paths); i++) {
+		if (i && !Q_stricmp(paths[0], paths[i])) continue;
+		for (j = 0; j < ARRAY_LEN(directories); j++) {
+			unzFile zip = unzOpen(FS_BuildOSPath(paths[i], directories[j], "toolspak0.pk3"));
+			if (zip) return zip;
+		}
+	}
+	return NULL;
+}
+
+static int FS_EditorReadSDK(const char *name, void **data) {
+	unzFile zip = FS_EditorOpenSDK();
+	unz_file_info info;
+	int result = -1;
+	if (data) *data = NULL;
+	if (!zip) return -1;
+	if (unzLocateFile(zip, name, 2) == UNZ_OK &&
+	    unzGetCurrentFileInfo(zip, &info, NULL, 0, NULL, 0, NULL, 0) == UNZ_OK &&
+	    info.uncompressed_size > 0 && info.uncompressed_size <= 16 * 1024 * 1024) {
+		const int size = (int)info.uncompressed_size;
+		if (!data) {
+			result = size;
+		} else if (unzOpenCurrentFile(zip) == UNZ_OK) {
+			byte *bytes = Hunk_AllocateTempMemory(size + 1);
+			int read = unzReadCurrentFile(zip, bytes, size);
+			int status = unzCloseCurrentFile(zip);
+			if (read != size || status != UNZ_OK)
+				Hunk_FreeTempMemory(bytes);
+			else {
+				bytes[size] = 0;
+				*data = bytes;
+				fs_loadCount++;
+				fs_loadStack++;
+				result = size;
+			}
+		}
+	}
+	unzClose(zip);
+	return result;
+}
+
+static char **FS_EditorListSDK(const char *extension, int *count) {
+	unzFile zip = FS_EditorOpenSDK();
+	char **list;
+	int n = 0;
+	int result;
+	*count = 0;
+	if (!zip) return NULL;
+	list = Z_Malloc(1025 * sizeof(char *));
+	for (result = unzGoToFirstFile(zip); result == UNZ_OK && n < 1024; result = unzGoToNextFile(zip)) {
+		unz_file_info info;
+		char name[MAX_OSPATH];
+		size_t len, suffix = strlen(extension);
+		if (unzGetCurrentFileInfo(zip, &info, name, sizeof(name), NULL, 0, NULL, 0) != UNZ_OK ||
+		    info.size_filename >= sizeof(name)) continue;
+		len = strlen(name);
+		if (len > 7 + suffix && !Q_stricmpn(name, "models/", 7) &&
+		    !Q_stricmp(name + len - suffix, extension))
+			list[n++] = CopyString(name);
+	}
+	unzClose(zip);
+	list[n] = NULL;
+	*count = n;
+	return list;
+}
+
+int FS_EditorReadFile(const char *name, void **data) {
+	int size;
+	if (!Q_stricmpn(name, "SDK/", 4)) return FS_EditorReadSDK(name + 4, data);
+	fs_editorRead = qtrue;
+	size = FS_ReadFile(name, data);
+	fs_editorRead = qfalse;
+	return size;
+}
+
+char **FS_EditorListFiles(const char *directory, const char *extension, int *count) {
+	char **files;
+	if (!Q_stricmp(directory, "SDK")) return FS_EditorListSDK(extension, count);
+	fs_editorRead = qtrue;
+	files = FS_ListFiles(directory, extension, count);
+	fs_editorRead = qfalse;
+	return files;
+}
+#endif
+
 static qboolean FS_PakMatchesRenderer( const pack_t *pack ) {
+#if defined(_WIN64)
+	if (fs_editorRead)
+		return qtrue;
+#endif
 	return Q_stricmpn( pack->pakBasename, "dx12_rtx_", 9 ) != 0 ||
 	       ( Cvar_VariableIntegerValue( "r_dx12RTXActive" ) &&
 	         Cvar_VariableIntegerValue( "r_id4RayLighting" ) );
@@ -1012,6 +1112,18 @@ separate file or a ZIP file.
 */
 extern qboolean		com_fullyInitialized;
 
+static char fs_dlcId[MAX_QPATH];
+static char fs_dlcModuleId[MAX_QPATH], fs_dlcModuleName[MAX_QPATH];
+static qboolean fs_dlcOwnModules;
+
+static qboolean FS_DlcCanRead(const searchpath_t *search, const char *name) {
+	const char *ext = strrchr(name, '.');
+	if (!ext || (Q_stricmpn(name, "vm/", 3) && Q_stricmpn(name, "vm\\", 3)) ||
+	    (Q_stricmp(ext, ".qvm") && Q_stricmp(ext, DLL_EXT))) return qtrue;
+	return fs_dlcOwnModules ? !!(search->pack && search->pack->dlcModules) :
+		!(search->pack && search->pack->dlc);
+}
+
 int FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueFILE ) {
 	searchpath_t	*search;
 	char			*netpath;
@@ -1031,7 +1143,10 @@ int FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueF
 
 	if ( file == NULL ) {
 		// just wants to see if file is there
+		if (!filename) return qfalse;
+		if (*filename == '/' || *filename == '\\') ++filename;
 		for ( search = fs_searchpaths ; search ; search = search->next ) {
+			if (!FS_DlcCanRead(search, filename)) continue;
 			//
 			if ( search->pack ) {
 				if ( !FS_PakMatchesRenderer( search->pack ) ) continue;
@@ -1091,6 +1206,7 @@ int FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueF
 	fsh[*file].handleFiles.unique = uniqueFILE;
 
 	for ( search = fs_searchpaths ; search ; search = search->next ) {
+		if (!FS_DlcCanRead(search, filename)) continue;
 		//
 		if ( search->pack ) {
 			if ( !FS_PakMatchesRenderer( search->pack ) ) continue;
@@ -1891,7 +2007,8 @@ Returns a uniqued list of files that match the given criteria
 from all search paths
 ===============
 */
-char **FS_ListFilteredFiles( const char *path, const char *extension, char *filter, int *numfiles ) {
+static char **FS_ListFilesInternal( const char *path, const char *extension, char *filter, int *numfiles,
+                                    qboolean recursive ) {
 	int				nfiles;
 	char			**listCopy;
 	char			*list[MAX_FOUND_FILES];
@@ -1917,7 +2034,7 @@ char **FS_ListFilteredFiles( const char *path, const char *extension, char *filt
 	}
 
 	pathLength = strlen( path );
-	if ( path[pathLength-1] == '\\' || path[pathLength-1] == '/' ) {
+	if ( pathLength && (path[pathLength-1] == '\\' || path[pathLength-1] == '/') ) {
 		pathLength--;
 	}
 	extensionLength = strlen( extension );
@@ -1958,7 +2075,9 @@ char **FS_ListFilteredFiles( const char *path, const char *extension, char *filt
 
 					zpathLen = FS_ReturnPath(name, zpath, &depth);
 
-					if ( (depth-pathDepth)>2 || pathLength > zpathLen || Q_stricmpn( name, path, pathLength ) ) {
+					if ( (!recursive && (depth-pathDepth)>2) || pathLength > zpathLen ||
+					     Q_stricmpn( name, path, pathLength ) ||
+					     (recursive && pathLength && name[pathLength] != '/') ) {
 						continue;
 					}
 
@@ -1991,10 +2110,18 @@ char **FS_ListFilteredFiles( const char *path, const char *extension, char *filt
 		        continue;
 		    } else {
 				netpath = FS_BuildOSPath( search->dir->path, search->dir->gamedir, path );
-				sysFiles = Sys_ListFiles( netpath, extension, filter, &numSysFiles, qfalse );
+			sysFiles = Sys_ListFiles( netpath, extension, recursive ? "*" : filter, &numSysFiles, qfalse );
 				for ( i = 0 ; i < numSysFiles ; i++ ) {
 					// unique the match
 					name = sysFiles[i];
+				if ( recursive ) {
+					const size_t len = strlen(name);
+					char *separator;
+					if (len < extensionLength || Q_stricmp(name+len-extensionLength,extension)) continue;
+					for (separator=name; *separator; ++separator)
+						if (*separator=='\\') *separator='/';
+					if (*name=='/') ++name;
+				}
 					nfiles = FS_AddFileToList( name, list, nfiles );
 				}
 				Sys_FreeFileList( sysFiles );
@@ -2016,6 +2143,14 @@ char **FS_ListFilteredFiles( const char *path, const char *extension, char *filt
 	listCopy[i] = NULL;
 
 	return listCopy;
+}
+
+char **FS_ListFilteredFiles( const char *path, const char *extension, char *filter, int *numfiles ) {
+	return FS_ListFilesInternal(path,extension,filter,numfiles,qfalse);
+}
+
+char **FS_ListFilesRecursive( const char *path, const char *extension, int *numfiles ) {
+	return FS_ListFilesInternal(path,extension,NULL,numfiles,qtrue);
 }
 
 /*
@@ -2567,6 +2702,8 @@ static int QDECL paksort( const void *a, const void *b ) {
     return FS_PathCmp( aa, bb );
 }
 
+#include "fs_oe_dlc.inc"
+
 /*
 ================
 FS_AddGameDirectory
@@ -2617,6 +2754,9 @@ void FS_AddGameDirectory( const char *path, const char *dir ) {
 	qsort( pakfiles, numfiles, sizeof(char*), paksort );
 
 	for ( i = 0 ; i < numfiles ; i++ ) {
+		if (!Q_stricmp(dir, fs_gamedirvar->string) &&
+		    (!Q_stricmp(dir, "oe") || !Q_stricmp(dir, "oe2") || !Q_stricmp(dir, "oeds")) &&
+		    FS_DlcCompanion(pakfiles[i])) continue;
 		{
             int prefix = FS_LocalePrefix(pakfiles[i]);
             if (prefix && (!fs_externalLocalizationUsed ||
@@ -2915,6 +3055,17 @@ static void FS_Startup( const char *gameName )
 	fs_gamedirvar = Cvar_Get ("fs_game", "", CVAR_INIT|CVAR_SYSTEMINFO );
 	fs_usepk3 = Cvar_Get( "fs_usepk3", "1", CVAR_ARCHIVE );
 	fs_pk3sUsed = fs_usepk3->integer != 0;
+	fs_numDlc = 0;
+	fs_dlcId[0] = 0;
+	fs_dlcModuleId[0] = fs_dlcModuleName[0] = 0;
+	fs_dlcOwnModules = qfalse;
+	if (Q_stricmp(fs_dlcGame, fs_gamedirvar->string)) fs_dlcRequested[0] = 0;
+	if (fs_pk3sUsed && (!Q_stricmp(fs_gamedirvar->string, "oe") ||
+	    !Q_stricmp(fs_gamedirvar->string, "oe2") || !Q_stricmp(fs_gamedirvar->string, "oeds"))) {
+		FS_DiscoverDlc(fs_basepath->string, fs_gamedirvar->string);
+		if (Q_stricmp(fs_basepath->string, fs_homepath->string))
+			FS_DiscoverDlc(fs_homepath->string, fs_gamedirvar->string);
+	}
 
 	// add search path elements in reverse priority order
 	if (fs_basepath->string[0]) {
@@ -2954,6 +3105,9 @@ static void FS_Startup( const char *gameName )
 			FS_AddGameDirectory(fs_homepath->string, fs_gamedirvar->string);
 		}
 	}
+
+	FS_MountDlc();
+	FS_DlcPublish();
 
 	// add our commands
 	Cmd_AddCommand ("path", FS_Path_f);

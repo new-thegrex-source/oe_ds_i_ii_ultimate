@@ -484,7 +484,16 @@ Cvar_Set2
 */
 /* Keep the language selector consistent immediately, including console and
  * config changes. Loading the selected text still happens at game startup. */
+static qboolean loadingLanguageConfig;
+
+void Cvar_LanguageConfigLoading(qboolean loading) {
+    loadingLanguageConfig = loading;
+    if (!loading) Cvar_SyncLanguage();
+    else Cvar_Get("cl_language", "bar", CVAR_ARCHIVE)->flags &= ~CVAR_ROM;
+}
+
 void Cvar_SyncLanguage(void) {
+    if (loadingLanguageConfig) return;
     cvar_t *mode = Cvar_Get("fs_externalLocalization", "0", CVAR_ARCHIVE);
     cvar_t *language = Cvar_Get("cl_language", "bar", CVAR_ARCHIVE);
     if (!mode->integer) {
@@ -516,12 +525,12 @@ cvar_t *Cvar_Set2( const char *var_name, const char *value, qboolean force ) {
 
     if (!Q_stricmp(var_name, "cl_language")) {
         const char *p;
-        if (!Cvar_VariableIntegerValue("fs_externalLocalization")) {
+        if (!loadingLanguageConfig && !Cvar_VariableIntegerValue("fs_externalLocalization")) {
             if (value && strcmp(value, "bar"))
                 Com_Printf("cl_language is locked to bar while fs_externalLocalization is 0.\n");
             value = "bar";
         } else {
-            if (!value || !strcmp(value, "bar")) value = "en-US";
+            if (!value || (!loadingLanguageConfig && !strcmp(value, "bar"))) value = "en-US";
             if (!value[0] || strlen(value) > 63) {
                 Com_Printf("Invalid cl_language.\n");
                 return Cvar_FindVar(var_name);

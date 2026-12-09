@@ -119,7 +119,8 @@ void MenuSystem_playOpenSound(MenuSystem *ms)
 /* 0x0000d24c Front-end menu drawn over the 3D menu background. */
 int MenuSystem_isBaseMenu(MenuSystem *menuSys)
 {
-	return menuSys->menuId < 0xb && menuSys->canvas->mapId != MAP_M08;
+	return (menuSys->menuId < 0xb || menuSys->menuId == DS_VIDEO_TITLE_MENU) &&
+		menuSys->canvas->mapId != MAP_M08;
 }
 
 /* 0x00025a98 Open menu `menuId` (0 closes the menu and resumes play). */
@@ -128,12 +129,15 @@ void MenuSystem_setMenu(MenuSystem *ms, int menuId)
 	int old = ms->menuId;
 	Canvas *cv = ms->canvas;
 
+	if (old != 0xc9) ms->customMapPage = 0;
+
 	ms->cheatValue = 0;
 	ms->cheatDigits = 0;
 
-	if (menuId != 0 && menuId < 0xb && (old == 0 || old > 0xb)) {
+	if (menuId != 0 && (menuId < 0xb || menuId == DS_VIDEO_TITLE_MENU) &&
+		(old == 0 || (old > 0xb && old != DS_VIDEO_TITLE_MENU))) {
 		/* entering the front end */
-		if (menuId < 10) {
+		if (menuId < 10 || menuId == DS_VIDEO_TITLE_MENU) {
 			Canvas_loadMenuMap(cv);
 		} else if (cv->mapId != MAP_M08) {
 			/* level-end screen: the current level, grey, as background */
@@ -146,9 +150,10 @@ void MenuSystem_setMenu(MenuSystem *ms, int menuId)
 			}
 			ms->render->noViewOffset = 1;
 		}
-	} else if ((menuId > 0xb || menuId == 0) && old != 0 && old < 0xb) {
+	} else if (((menuId > 0xb && menuId != DS_VIDEO_TITLE_MENU) || menuId == 0) &&
+		old != 0 && (old < 0xb || old == DS_VIDEO_TITLE_MENU)) {
 		/* leaving the front end */
-		if (old >= 10) {
+		if (old >= 10 && old != DS_VIDEO_TITLE_MENU) {
 			Render_loadPalettes(ms->render);
 			ms->render->noViewOffset = 0;
 			Render_setScreenRect(ms->render, &ms->canvas->sceneX);

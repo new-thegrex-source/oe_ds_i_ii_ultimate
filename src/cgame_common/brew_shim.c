@@ -219,7 +219,7 @@ void IDISPLAY_Update(void)
 void Brew_flushDisplay(void)
 {
 	if (displayDirty && screen)
-		Hw_flush(); /* the 3D view goes with the frame it is in */
+		Hw_flush(); /* end the capture for this frame */
 	if (displayDirty && screen)
 		trap_ScreenUpdate(screen->px, screen->width * screen->scale, screen->height * screen->scale, screen->pitch);
 	displayDirty = 0;
@@ -416,6 +416,16 @@ typedef struct ResCache {
 
 static ResCache *cache;
 static int cacheCount, cacheCap;
+
+void Brew_forgetResource(int resId)
+{
+	for (int i = 0; i < cacheCount; ++i) {
+		if (cache[i].id != resId) continue;
+		free(cache[i].data);
+		cache[i] = cache[--cacheCount];
+		return;
+	}
+}
 
 int ISHELL_LoadResString(int resId, char *buf, int bufSize)
 {

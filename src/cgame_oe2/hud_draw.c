@@ -180,6 +180,56 @@ clear:
 /* 0x00011aec
  * Top bar: background, ornaments, equipped ring, then either the current
  * message (scrolling if too long) or a hint about what the player faces. */
+static int Hud_levelExit(Canvas *cv, String *text)
+{
+	Render *render = g_app->render;
+	int x = (cv->destX + cv->viewStepX) >> 6;
+	int y = (cv->destY + cv->viewStepY) >> 6;
+	int event, first, count, i;
+	if (cv->state != 3 || x < 0 || y < 0 || x >= 32 || y >= 32 ||
+	    !(render->mapFlags[x + y * 32] & 0x10)) return 0;
+	event = Render_findTileEvent(render, x + y * 32);
+	if (event < 0) return 0;
+	first = (render->tileEvents[event] >> 9) & 0x7ff;
+	count = (render->tileEvents[event] >> 20) & 127;
+	for (i = first; i < first + count && i < render->numByteCodes; ++i) {
+		int id, group;
+		char *name;
+		if (render->byteCodes[i * 3] != 2) continue;
+		id = (render->byteCodes[i * 3 + 1] & 255) + 1;
+		if (id > OE2_DLC_LAST_MAP || id == cv->mapId) continue;
+		name = cv->exitNames[id - 1];
+		if (!*name) {
+			InputStream map;
+			int strId, alreadyLoaded, length;
+			String title;
+			InputStream_ctor(&map);
+			if (!Resource_open(&map, 1999 + id, 1) || map.size < 7 || !map.data) {
+				InputStream_dtor(&map, 0);
+				continue;
+			}
+			strId = (uint8_t)map.data[5] | ((uint8_t)map.data[6] << 8);
+			InputStream_dtor(&map, 0);
+			group = id + (id >= OE2_DLC_FIRST_MAP ? OE2_DLC_STRING_OFFSET : 3);
+			alreadyLoaded = cv->strData[group] != NULL;
+			if (!alreadyLoaded && !Text_loadStringGroup(cv, group)) continue;
+			String_ctor(&title);
+			Text_getString(cv, group, strId, &title);
+			TextUtil_dehyphenate(g_app->textUtil, &title);
+			length = title.len < 63 ? title.len : 63;
+			if (length) memcpy(name, title.buf, length);
+			name[length] = 0;
+			String_dtor(&title, 0);
+			if (!alreadyLoaded) Canvas_unloadStringGroup(cv, group);
+		}
+		if (!*name) continue;
+		String_appendCStr_76f0(text, Loc_Russian() ? "B " : "To ");
+		String_appendCStr_76f0(text, name);
+		return 1;
+	}
+	return 0;
+}
+
 void Hud_drawTopBar(Hud *hud)
 {
 	Applet *app = g_app;
@@ -228,6 +278,11 @@ void Hud_drawTopBar(Hud *hud)
 		                  ANCHOR_HCENTER | ANCHOR_VCENTER, 0, 0);
 	}
 
+	if (cv->state == 7 && cv->dialogDlcBanner) {
+		Text_getString(cv, cv->mapStringGroup, cv->dialogDlcBanner - 1, &text);
+		goto notify;
+	}
+
 	/* message expired (150 ms grace) */
 	if (hud->numMessages > 0 && app->time - hud->msgTime > hud->msgDuration + 150)
 		Hud_shiftMsgs(hud);
@@ -260,6 +315,7 @@ void Hud_drawTopBar(Hud *hud)
 		goto drawText;
 	}
 
+	if (Hud_levelExit(cv, &text)) goto notify;
 	if (hud->forcedMsg.len > 0) {
 		String_assign(&text, &hud->forcedMsg);
 		goto drawText;
@@ -569,7 +625,7 @@ void Hud_drawStatusBar(Hud *hud)
 
 	if (player->weapons != 0) {
 		int weapon = ce->weapon;
-		WeaponInfo *w = &app->combat->weapons[weapon];
+		WeaponInfo *w = OE2_PLAYER_WEAPON(weapon);
 		int icon;
 
 		String_setLength(&hud->str1268, 0);

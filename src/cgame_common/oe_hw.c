@@ -1,12 +1,11 @@
 /*
  * Hardware rendering, game module side: the frame's quads and floor tiles,
- * sent to the engine with OE_TRAP_HW_SCENE together with the next presented
- * frame (see oe_hw.h, oe_public.h).
+ * captured by the engine with OE_TRAP_HW_SCENE and paired with the next
+ * presented frame (see oe_hw.h, oe_public.h).
  */
 #include "oe_hw.h"
 #include "brew_shim.h"
 
-#include <stdlib.h>
 #include <string.h>
 
 static int hwOn;
@@ -16,8 +15,6 @@ static int freeView;
 static oeHwScene_t scene;
 static oeHwQuad_t quads[OE_HW_MAX_QUADS];
 static short flatTiles[2048];
-static unsigned short *snapshot;	/* the view's screen pixels (grown as needed) */
-static int snapshotSize;
 
 void Hw_setEnabled(int on) { hwOn = on != 0; }
 int Hw_enabled(void) { return hwOn; }
@@ -207,24 +204,20 @@ int Hw_rpgLeaf(const unsigned char *leaf, int size, const oeRpgTile_t *tiles, in
 	return count;
 }
 
-/* the game's own picture of the 3D view, to tell the engine where 2D was drawn over it */
-static int takeSnapshot(void)
+/* The engine copies the view now, before the weapon and HUD draw over it.
+ * The next screen update pairs that copy with the completed 2D frame. */
+static int submitScene(void)
 {
 	IBitmap *screen = Brew_screen();
-	int y, x0 = scene.rect[0], y0 = scene.rect[1], w = scene.rect[2], h = scene.rect[3];
+	int x0 = scene.rect[0], y0 = scene.rect[1], w = scene.rect[2], h = scene.rect[3];
 	if (screen == NULL || w <= 0 || h <= 0 || x0 < 0 || y0 < 0 || x0 + w > screen->width * screen->scale ||
-	    y0 + h > screen->height * screen->scale)
+	    y0 + h > screen->height * screen->scale) {
+		scene.screenPitch = 0;
+		trap_HwScene(&scene, quads, flatTiles, NULL);
 		return 0;
-	if (snapshotSize < w * h) {
-		free(snapshot);
-		snapshot = malloc((size_t)w * h * sizeof(unsigned short));
-		snapshotSize = snapshot ? w * h : 0;
-		if (!snapshot)
-			return 0;
 	}
-	for (y = 0; y < h; y++)
-		memcpy(snapshot + y * w, screen->px + (y0 + y) * screen->pitch + x0, (size_t)w * sizeof(unsigned short));
-	scene.screenPitch = w;
+	scene.screenPitch = screen->pitch;
+	trap_HwScene(&scene, quads, flatTiles, screen->px + y0 * screen->pitch + x0);
 	return 1;
 }
 
@@ -234,7 +227,7 @@ void Hw_endScene(void)
 		return;
 	inScene = 0;
 	freeView = 0;
-	sceneReady = takeSnapshot();
+	sceneReady = submitScene();
 }
 
 void Hw_fadeScene(int level)
@@ -242,13 +235,10 @@ void Hw_fadeScene(int level)
 	if (!sceneReady)
 		return;
 	scene.fade = level;
-	sceneReady = takeSnapshot();
+	sceneReady = submitScene();
 }
 
 void Hw_flush(void)
 {
-	if (!sceneReady)
-		return;
 	sceneReady = 0;
-	trap_HwScene(&scene, quads, flatTiles, snapshot);
 }

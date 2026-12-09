@@ -53,6 +53,7 @@ void R_LoadTGA ( const char *name, byte **pic, int *width, int *height)
 	TargaHeader	targa_header;
 	byte		*targa_rgba;
 	int length;
+	qboolean topDown;
 
 	*pic = NULL;
 
@@ -90,6 +91,7 @@ void R_LoadTGA ( const char *name, byte **pic, int *width, int *height)
 	memcpy(&targa_header.height, &buf_p[14], 2);
 	targa_header.pixel_size = buf_p[16];
 	targa_header.attributes = buf_p[17];
+	topDown = (targa_header.attributes & 0x20) != 0;
 
 	targa_header.colormap_index = LittleShort(targa_header.colormap_index);
 	targa_header.colormap_length = LittleShort(targa_header.colormap_length);
@@ -145,9 +147,9 @@ void R_LoadTGA ( const char *name, byte **pic, int *width, int *height)
 		}
 
 		// Uncompressed RGB or gray scale image
-		for(row=rows-1; row>=0; row--) 
+		for(row=0; row<rows; row++)
 		{
-			pixbuf = targa_rgba + row*columns*4;
+			pixbuf = targa_rgba + (topDown ? row : rows-1-row)*columns*4;
 			for(column=0; column<columns; column++) 
 			{
 				unsigned char red,green,blue,alphabyte;
@@ -198,8 +200,8 @@ void R_LoadTGA ( const char *name, byte **pic, int *width, int *height)
 		blue = 0;
 		alphabyte = 0xff;
 
-		for(row=rows-1; row>=0; row--) {
-			pixbuf = targa_rgba + row*columns*4;
+		for(row=0; row<rows; row++) {
+			pixbuf = targa_rgba + (topDown ? row : rows-1-row)*columns*4;
 			for(column=0; column<columns; ) {
 				if(buf_p + 1 > end)
 					ri.Error (ERR_DROP, "LoadTGA: file truncated (%s)\n", name);
@@ -234,11 +236,9 @@ void R_LoadTGA ( const char *name, byte **pic, int *width, int *height)
 						column++;
 						if (column==columns) { // run spans across rows
 							column=0;
-							if (row>0)
-								row--;
-							else
+							if (++row == rows)
 								goto breakOut;
-							pixbuf = targa_rgba + row*columns*4;
+							pixbuf = targa_rgba + (topDown ? row : rows-1-row)*columns*4;
 						}
 					}
 				}
@@ -274,42 +274,17 @@ void R_LoadTGA ( const char *name, byte **pic, int *width, int *height)
 						column++;
 						if (column==columns) { // pixel packet run spans across rows
 							column=0;
-							if (row>0)
-								row--;
-							else
+							if (++row == rows)
 								goto breakOut;
-							pixbuf = targa_rgba + row*columns*4;
+							pixbuf = targa_rgba + (topDown ? row : rows-1-row)*columns*4;
 						}						
 					}
 				}
 			}
-			breakOut:;
 		}
 	}
 
-#if 0 
-  // TTimo: this is the chunk of code to ensure a behavior that meets TGA specs 
-  // bit 5 set => top-down
-  if (targa_header.attributes & 0x20) {
-    unsigned char *flip = (unsigned char*)malloc (columns*4);
-    unsigned char *src, *dst;
-
-    for (row = 0; row < rows/2; row++) {
-      src = targa_rgba + row * 4 * columns;
-      dst = targa_rgba + (rows - row - 1) * 4 * columns;
-
-      memcpy (flip, src, columns*4);
-      memcpy (src, dst, columns*4);
-      memcpy (dst, flip, columns*4);
-    }
-    free (flip);
-  }
-#endif
-  // instead we just print a warning
-  if (targa_header.attributes & 0x20) {
-    ri.Printf( PRINT_WARNING, "WARNING: '%s' TGA file header declares top-down image, ignoring\n", name);
-  }
-
+breakOut:
   if (width)
 	  *width = columns;
   if (height)

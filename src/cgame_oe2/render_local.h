@@ -91,5 +91,8 @@ void Render_prepareSpriteLights(const Render *render);
 void RenderHw_beginFrame(Render *render);
 void RenderHw_line(Render *render, const Line *line);
 void RenderHw_billboard(Render *render, int x, int y, int left, int right, int u1, int u2);
+#ifdef OE2_DLC01
+void RenderHw_drawDragonPart(Render *render, int media, int x, int y, int z, int flip);
+#endif
 
 #endif

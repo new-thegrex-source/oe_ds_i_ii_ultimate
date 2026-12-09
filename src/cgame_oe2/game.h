@@ -13,6 +13,7 @@
 #include "platform.h"
 #include "types.h"
 #include "protos.h"
+#include "../cgame_oe2_DLC01/quest.h"
 
 /* port: free movement (freemove.c, oe_moveMode in the options; OE_MOVE_* in oe_public.h) */
 #include "oe_public.h"
@@ -23,6 +24,8 @@ int FreeMove_update(Canvas *cv, int canMove);
 /* The original reached every subsystem through GETAPPINSTANCE(); the port keeps
  * one global applet instead. */
 extern Applet *g_app;
+
+#define OE2_OP_DLC_NOTICE 0x75
 
 /* Engine lifecycle used by main.c (implemented in app.c). */
 Applet *App_create(int screenW, int screenH);

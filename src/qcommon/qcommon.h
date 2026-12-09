@@ -588,12 +588,25 @@ void	FS_Shutdown( qboolean closemfp );
 qboolean	FS_ConditionalRestart( int checksumFeed );
 void	FS_Restart( int checksumFeed );
 qboolean FS_CheckUsePk3( void );	// oe-client: rebuild the search path if fs_usepk3 changed
+const char *FS_DlcId(void);
+qboolean FS_DlcOwnModules(void);
+const char *FS_DlcMapStem(int mapId);
+qboolean FS_DlcCacheModule(const char *filename, char *relative, size_t size);
+const char *FS_DlcBrewMapStem(int mapId);
+const char *FS_DlcModuleId(void);
+const char *FS_DlcModuleName(void);
+qboolean FS_ChooseDlc(int index);
 void	FS_SwitchGame( void );		// oe-client: rebuild the search path for a new fs_game
 // shutdown and restart the filesystem so changes to fs_gamedir can take effect
 
 void FS_AddGameDirectory( const char *path, const char *dir );
 
 char	**FS_ListFiles( const char *directory, const char *extension, int *numfiles );
+char	**FS_ListFilesRecursive( const char *directory, const char *extension, int *numfiles );
+#if defined(_WIN64)
+int FS_EditorReadFile(const char *name, void **data);
+char **FS_EditorListFiles(const char *directory, const char *extension, int *count);
+#endif
 // directory should not have either a leading or trailing /
 // if extension is "/", only subdirectories will be returned
 // the returned files will not include any directories or /
@@ -970,6 +983,8 @@ void CL_Disconnect(qboolean showMainMenu);
 void CL_NetworkDisconnect(const char *reason);
 qboolean CL_NetworkPacketEvent(netadr_t from, msg_t *msg);
 qboolean Com_IsNetworkMod(void);
+qboolean Com_IsCoopGame(void);
+const char *Com_CoopModuleName(const char *module);
 void CL_ModStart(void);
 void CL_ModStop(void);
 void CL_ModError(void);
@@ -1143,5 +1158,6 @@ int		Parse_SourceFileAndLine(int handle, char *filename, int *line);
 
 /* Orcs & Elves localization cvar invariant. */
 void Cvar_SyncLanguage(void);
+void Cvar_LanguageConfigLoading(qboolean loading);
 
 #endif // _QCOMMON_H_

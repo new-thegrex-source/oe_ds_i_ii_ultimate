@@ -30,6 +30,19 @@ VM, а таблица текстур пола преобразуется с уч
 Сборка: vs2022/oe.sln, Release|x64. Новые EXE и игровые модули должны
 распространяться вместе: старый движок не реализует новые syscall.
 
+На картах id Tech 4 в DX12 RTX доступны TAAU и NVIDIA DLSS. TAAU
+(`r_useTAA 1`) трассирует сцену в 2/3 разрешения по каждой оси и
+восстанавливает её с учётом предыдущего кадра. DLSS (`r_useDLSS 1`)
+использует `r_dlssQuality` со значениями 0 (Quality), 1 (Balanced), 2 (Performance).
+Генерация кадров (`r_useDLSSFrameGen 1`) работает вместе с DLSS на
+поддерживаемом адаптере. Счётчик FPS отдельно выводит частоту показа,
+рендера и обновления игры.
+
+Для генерации кадров при сборке нужен архив Streamline SDK 2.14.16
+из [релизов NVIDIA](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16).
+Распакуйте его в `$(NvidiaSdkRoot)\StreamlineSDK` или укажите
+`/p:StreamlineSdkRoot=...`. MSBuild копирует нужные DLL рядом с exe.
+
 Дополнительные проверки переноса: tests/oe_image_test.vcxproj,
 tests/oe2_image_test.vcxproj (4352 сочетания смешивания/масштабирования/обрезки
 на игру), tests/remaining_raster_test.vcxproj (16000 примитивов, 256 fade,

@@ -266,6 +266,8 @@ void Render_drawSprite(Render *render, Sprite *sprite)
 
 	if (info & SPRITE_HIDDEN)
 		return;
+	if (Dlc01_DrawDragon(render, sprite))
+		return;
 	if (!renderRayLights)
 		Render_addRemasteredSpriteLight(render, sprite);
 

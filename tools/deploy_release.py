@@ -90,7 +90,11 @@ for f in ['uix86_64.dll','uix86_64.pdb','vm/ui.qvm','default.cfg']:
 # Preserve the release's menu artwork and scripts while refreshing its bytecode.
 update_archive('base/pak0.pk3',{'vm/ui.qvm':build/'base/vm/ui.qvm'})
 install(root/'base/ui/assets/3_cursor3.tga','base/ui/assets/3_cursor3.tga')
-for mod in ['oecoop','oe2coop','oemp']:
+for game in ['oe','oe2','oeds']:
+    for pattern in [f'*_coop_{game}x86_64.dll',f'vm/*_coop_{game}.qvm','dx12_RTX_*_pak.pk3']:
+        for source in (build/game).glob(pattern):
+            install(source,Path(game)/source.relative_to(build/game))
+for mod in ['oemp']:
     for source in (build/mod).rglob('*'):
         if source.is_file() and (source.suffix.lower() in ['.dll','.qvm','.pdb'] or source.name in ['mod.cfg','description.txt']):
             install(source,Path(mod)/source.relative_to(build/mod))

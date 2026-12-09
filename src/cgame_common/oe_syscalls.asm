@@ -51,6 +51,7 @@ equ trap_HdSprite                   -45
 equ trap_HwMap                      -46
 equ trap_HwGameMap                  -47
 equ trap_WindowSize                 -48
+equ trap_CustomMap                  -49
 equ trap_DoomAssetSize              -106
 equ trap_DoomAssetRead              -107
 equ trap_DoomSoundLoad              -108

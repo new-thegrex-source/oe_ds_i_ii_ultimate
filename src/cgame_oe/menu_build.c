@@ -20,6 +20,7 @@
 
 #include "game.h"
 #include "oe_vm.h"
+#include "../cgame_common/oe_dlc_menu.h"
 
 /* ---- data in the .mod ---- */
 #define MOD_STORE_TABLE             0x2e7a8u /* 29 x int32 {type, index, price, qty} */
@@ -326,6 +327,14 @@ void Menu_loadIndexes(Menu *menu, int slot)
 
 static void buildOptions(Menu *menu, MenuSystem *ms, int menuId)
 {
+	const int video = menuId == 81 || menuId == 0x142;
+	Options_videoPage(video);
+	if (video) {
+		ms->backMenu = menuId == 81 ? 9 : 0x66;
+		ms->type = menuId == 81 ? MENU_TYPE_OPTIONS : MENU_TYPE_LIST;
+		add(menu, MOD_S_BACK, 0, 0);
+		goto engineOptions;
+	}
 	if (menuId == 0x66) {
 		ms->backMenu = 100;
 		ms->type = MENU_TYPE_LIST;
@@ -361,10 +370,10 @@ static void buildOptions(Menu *menu, MenuSystem *ms, int menuId)
 		MenuSystem_addItem(menu, NULL, NULL, 0, 0, 0, NULL);
 	}
 
-	/* port: the engine's settings (cgame_common/oe_options.c, handled in selectOptions) */
-	for (int i = 0; i < Options_count(); i++) {
+engineOptions:
+	for (int i = 0, count = Options_count(); i < count; i++) {
 		char label[sizeof ms->items[0].text], value[sizeof ms->items[0].text2];
-		Options_row(i, label, value);
+		Options_row(i, label, sizeof label, value, sizeof value);
 		MenuSystem_addItem(menu, label, value, 0, 0, 0, NULL);
 	}
     if (menuId == 9)
@@ -723,6 +732,12 @@ static void buildDeveloper(Menu *menu, MenuSystem *ms)
 	add(menu, MOD_S_DEVELOPER, 0, 0);
 }
 
+static void addCustomMapRow(Menu *menu, MenuSystem *ms, char *name, int action)
+{
+	MenuSystem_addItem(menu,name,NULL,0,action,NO_ICON,NULL);
+	(void)ms;
+}
+
 static void buildChangeMap(Menu *menu, MenuSystem *ms)
 {
 	static const uint32_t names[] = {
@@ -734,6 +749,18 @@ static void buildChangeMap(Menu *menu, MenuSystem *ms)
 	ms->backMenu = 200;
 	for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
 		add(menu, names[i], 0, 0);
+	{
+		char name[OE_CUSTOM_MAP_NAME];
+		int i, start, count = trap_CustomMap(-1,NULL,0);
+		if (ms->customMapPage >= count) ms->customMapPage = 0;
+		start=ms->customMapPage;
+		if (start)
+			addCustomMapRow(menu,ms,(char *)Loc_Label("ui.custom_maps_previous","Previous custom maps"),OE_CUSTOM_MAP_PREVIOUS);
+		for (i=start; i<count && i<start+OE_CUSTOM_MAP_PAGE_SIZE; ++i)
+			if (trap_CustomMap(i,name,sizeof(name))) addCustomMapRow(menu,ms,name,OE_CUSTOM_MAP_ENTRY+i);
+		if (i<count)
+			addCustomMapRow(menu,ms,(char *)Loc_Label("ui.custom_maps_next","More custom maps"),OE_CUSTOM_MAP_NEXT);
+	}
 }
 
 static void buildCheats(Menu *menu, MenuSystem *ms)
@@ -883,6 +910,15 @@ void Menu_initMenu(Menu *menu, int menuId)
         MenuSystem_addItem(menu,(char *)Loc_Label("ui.russian","Russian"),NULL,ITEM_CENTERED,0,0,NULL);
         MenuSystem_addItem(menu,(char *)Loc_Label("ui.back","Back"),NULL,ITEM_CENTERED,0,0,NULL);
         break;
+	case OE_MENU_DLC_INFO:
+	case OE_MENU_DLC:
+		ms->type = MENU_TYPE_LIST;
+		ms->background = &ms->logo;
+		ms->backMenu = menuId == OE_MENU_DLC_INFO ? OE_MENU_DLC : 1;
+#define DLC_ROW(title, info) MenuSystem_addItem(menu,(char *)(title),NULL,ITEM_CENTERED | ((info) ? ITEM_DISABLED : 0),0,0,NULL)
+		if (menuId == OE_MENU_DLC_INFO) OE_DLC_INFO_ITEMS(DLC_ROW); else OE_DLC_ADD_ITEMS(DLC_ROW);
+#undef DLC_ROW
+		break;
     case 1:
 		ms->type = MENU_TYPE_MAIN;
 		ms->background = &ms->logo;
@@ -891,6 +927,11 @@ void Menu_initMenu(Menu *menu, int menuId)
 		add(menu, MOD_S_OPTIONS_PAD, ITEM_CENTERED, 0);
 		add(menu, MOD_S_HELP_ABOUT, ITEM_CENTERED, 0);
 		add(menu, MOD_S_EXIT_PAD, ITEM_CENTERED, 0);
+		{
+			char count[8];
+			trap_Cvar_VariableStringBuffer("oe_dlcCount", count, sizeof(count));
+			if (atoi(count) > 0) MenuSystem_addItem(menu,"DLC",NULL,ITEM_CENTERED,0,0,NULL);
+		}
 		break;
 	case 2:
 		ms->type = MENU_TYPE_MAIN;
@@ -932,6 +973,8 @@ void Menu_initMenu(Menu *menu, int menuId)
 		break;
 	case 9:
 	case 0x66:
+	case 81:
+	case 0x142:
 		buildOptions(menu, ms, menuId);
 		break;
 	case 10: /* level finished */

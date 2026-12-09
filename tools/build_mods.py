@@ -1,4 +1,4 @@
-"""Build separate id Tech 3 DLL/QVM modules for oecoop, oe2coop and oemp."""
+"""Build the network DLLs and QVMs in their game directories."""
 from pathlib import Path
 import argparse, shutil, subprocess
 root=Path(__file__).resolve().parents[1]
@@ -11,14 +11,17 @@ def run(argv,cwd=root):
     result=subprocess.run(list(map(str,argv)),cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     if result.returncode:
         print(result.stdout.decode(errors='replace'));raise SystemExit(result.returncode)
-for mod in ['oecoop','oe2coop','oemp']:
+for mod in ['oe','oe2','oeds','oemp']:
+    coop=mod!='oemp'
     out=root/'build'/mod;out.mkdir(parents=True,exist_ok=True)
-    for f in (root/mod).iterdir():
-        if f.is_file():shutil.copy2(f,out/f.name)
+    if not coop:
+        for f in (root/mod).iterdir():
+            if f.is_file():shutil.copy2(f,out/f.name)
     for module in ['game','cgame','ui']:
+        binary=f'{module}_coop_{mod}' if coop else module
         if not args.qvm_only:
             run([msbuild,root/'vs2022/mod-module.vcxproj',f'/p:Configuration={args.configuration}',
-                 '/p:Platform=x64',f'/p:ModName={mod}',f'/p:ModModule={module}','/v:quiet','/nologo'])
+                 '/p:Platform=x64',f'/p:ModName={mod}',f'/p:ModModule={module}',f'/p:ModBinary={binary}','/v:quiet','/nologo'])
         obj=root/'build/obj/qvm-mods'/mod/module;obj.mkdir(parents=True,exist_ok=True)
         vm=out/'vm';vm.mkdir(exist_ok=True)
         module_defines=['-DQ3_VM','-Dinline=']
@@ -27,6 +30,6 @@ for mod in ['oecoop','oe2coop','oemp']:
         run([root/'build/tools/q3lcc.exe','-Wf-unsigned_char=1',*module_defines,
              '-I../../../cgame_common/vmlibc','-I../../../qcommon','-I../../../game',
              '-o',obj/'main.asm','main.c'],root/'src/mods'/mod/module)
-        run([root/'build/tools/q3asm.exe','-o',vm/(module+'.qvm'),obj/'main.asm',
+        run([root/'build/tools/q3asm.exe','-o',vm/(binary+'.qvm'),obj/'main.asm',
              root/'src/mods/common/syscalls.asm'])
         print(mod,module,'built')

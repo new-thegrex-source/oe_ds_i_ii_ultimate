@@ -8,8 +8,8 @@
  * pass suppresses its pixel spans without bypassing these calculations.
  * Each game's render code calls Hw_beginScene at the
  * start of a frame, adds quads, and Hw_endScene when its 3D view is complete
- * (before the weapon and the 2D are drawn over it); the scene goes to the
- * engine with the next presented frame (Hw_flush). Textures get numbers from
+ * (before the weapon and the 2D are drawn over it). The engine captures
+ * the scene there and pairs it with the next screen update. Textures get numbers from
  * Hw_allocTexture and are sent with Hw_texture; each game keeps its own
  * cache of which texture has which number.
  */
@@ -54,8 +54,8 @@ void Hw_wall(int tex, int blend, int alpha, int x1, int y1, int x2, int y2, int 
              int s1, int s2, int tTop, int tBottom);
 int Hw_rpgLeaf(const unsigned char *leaf, int size, const oeRpgTile_t *tiles, int tileCount);
 int Hw_inScene(void);                /* between Hw_beginScene and Hw_endScene */
-void Hw_endScene(void);              /* the 3D view is complete: keeps the game's picture of it */
+void Hw_endScene(void);             /* capture the completed 3D view */
 void Hw_fadeScene(int level);        /* the game darkened its finished 3D view (255 = not at all) */
-void Hw_flush(void);                 /* the frame is presented: sends the scene (Brew_flushDisplay) */
+void Hw_flush(void);                /* close the capture before presenting the frame */
 
 #endif

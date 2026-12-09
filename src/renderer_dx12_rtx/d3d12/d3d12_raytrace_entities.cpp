@@ -4,10 +4,13 @@
 #include "d3d12_local.h"
 #include "nv_helpers_dx12/BottomLevelASGenerator.h"
 #include "nv_helpers_dx12/TopLevelASGenerator.h"
+#include "../dxrt_id4_proc.h"
+#include <cmath>
 #include <vector>
 
-// #define MAX_VISEDICTS 256
-#define MAX_VISEDICTS MAX_ENTITIES // RB: as many as trRefEntity_t are accepted in the backend
+constexpr int firstGrassInstance = MAX_ENTITIES + 1; // Slot zero is the world.
+constexpr int worldCutoutInstance = firstGrassInstance + DXRT_MAX_GRASS_BATCHES;
+constexpr int MAX_VISEDICTS = worldCutoutInstance + 1;
 
 nv_helpers_dx12::TopLevelASGenerator m_topLevelASGenerator;
 AccelerationStructureBuffers		 m_topLevelASBuffers;
@@ -143,6 +146,32 @@ void GL_CreateTopLevelAccelerationStructs( bool forceUpdate )
 			static DirectX::XMMATRIX worldmatrix = DirectX::XMMatrixIdentity();
 			meshInstanceData[0].startVertex = world->startSceneVertex;
 			m_topLevelASGenerator.AddInstance( world->buffers.pResult.Get(), worldmatrix, 0, 0xFF );
+			extern dxrMesh_t* DXRT_ActiveWorldCutouts();
+			dxrMesh_t* cutouts = DXRT_ActiveWorldCutouts();
+			if (cutouts && cutouts->buffers.pResult) {
+				meshInstanceData[worldCutoutInstance].startVertex = cutouts->startSceneVertex;
+				m_topLevelASGenerator.AddInstance(cutouts->buffers.pResult.Get(), worldmatrix, worldCutoutInstance, 0xFF);
+			}
+		}
+
+		if (world && DXRT_IdTech4LightingActive()) {
+			const float seconds = float(ri.Milliseconds() % 120000) * (1.0f / 1000.0f);
+			int instance = firstGrassInstance;
+			for (const auto& batch : DXRT_GrassBatches()) {
+				if (!batch.mesh->buffers.pResult) continue;
+				// The blade mesh starts at z=0. Shear along the wind and then translate
+				// to the floor, keeping roots fixed without rebuilding the grass BLAS.
+				const float gust = 0.15f * std::sin(seconds * 3.14159265f + batch.phase) +
+					0.055f * std::sin(seconds * 6.28318531f + batch.phase);
+				const auto wind = DirectX::XMMatrixSet(
+					1, 0, 0, 0,
+					0, 1, 0, 0,
+					0.10f + gust, 0.045f + gust * 0.45f, 1, 0,
+					0, 0, batch.floorZ, 1);
+				meshInstanceData[instance].startVertex = batch.mesh->startSceneVertex;
+				// Thin foliage receives world shadows. Keep it out of the world shadow/AO rays.
+				m_topLevelASGenerator.AddInstance(batch.mesh->buffers.pResult.Get(), wind, instance++, 0x01);
+			}
 		}
 
 		int dxrNumEnt = tr.dxr_refdef.num_entities;

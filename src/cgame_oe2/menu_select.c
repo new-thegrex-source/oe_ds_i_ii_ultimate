@@ -7,6 +7,7 @@
 
 #include "game.h"
 #include "oe_vm.h"
+#include "../cgame_common/oe_dlc_menu.h"
 
 #define MOD_STORE_TABLE 0x464a0u /* 37 x {u32 itemType, u32 itemIndex, u32 price, u32 quantity} */
 #define MOD_STR_BAD_INDEX 0x4675cu /* fatal error texts */
@@ -232,7 +233,7 @@ static int selectOptions(Menu *menus, int item)
             ms->scrollIndex = scroll;
         } else if (result == 1) {
 			char label[32], value[16];
-			Options_row(row, label, value);
+			Options_row(row, label, sizeof label, value, sizeof value);
 			String_setLength(&ms->items[item].text2, 0);
 			String_appendCStr_76f0(&ms->items[item].text2, value);
 		}
@@ -765,8 +766,21 @@ int Menus_select(Menu *menus, int menuId, int item)
         if(item==3) return 0x11;
         if(item>=0 && item<3) trap_Exec(item==0 ? "oe_language bar\n" : item==1 ? "oe_language en-US\n" : "oe_language ru-RU\n");
         return -1;
+	case OE_MENU_DLC_INFO: return OE_MENU_DLC;
+	case OE_MENU_DLC: {
+		char command[32];
+		if (item <= 0) return 3;
+		{
+			int integrated;
+			OE_DLC_IS_INTEGRATED(item, integrated);
+			if (integrated) return OE_MENU_DLC_INFO;
+		}
+		App_snprintf(command, sizeof(command), "oe_dlc %d\n", item - 2);
+		trap_Exec(command);
+		return OE_MENU_DLC;
+	}
     case 3:
-		return selectMainMenu(menus, item);
+		return item == 5 ? OE_MENU_DLC : selectMainMenu(menus, item);
 	case 4:
 		return selectHelpMenu(item);
 	case 5: case 6: case 7: case 8: case 9: case 10: case 11: case 12:
@@ -956,7 +970,25 @@ int Menus_select(Menu *menus, int menuId, int item)
 	}
 
 	case 0xc9: /* change map */
+		if (action >= OE_CUSTOM_MAP_ENTRY) {
+			char name[OE_CUSTOM_MAP_NAME], command[OE_CUSTOM_MAP_NAME+8];
+			if (!trap_CustomMap(action-OE_CUSTOM_MAP_ENTRY,name,sizeof(name))) return 0xc9;
+			App_snprintf(command,sizeof(command),"oemap %s",name);
+			trap_Exec(command);
+			return 0;
+		}
+		if (action == OE_CUSTOM_MAP_PREVIOUS || action == OE_CUSTOM_MAP_NEXT) {
+			ms->customMapPage += action == OE_CUSTOM_MAP_PREVIOUS ? -OE_CUSTOM_MAP_PAGE_SIZE : OE_CUSTOM_MAP_PAGE_SIZE;
+			MenuSystem_setMenu(ms,0xc9);
+			return 0xc9;
+		}
 		if ((unsigned)(item - 2) < 14) {
+			if (ms->backMenu != 0x1f8 && trap_CustomMap(-2,NULL,0)) {
+				char command[24];
+				App_snprintf(command,sizeof(command),"oemap %d",item - 1);
+				trap_Exec(command);
+				return 0;
+			}
 			app->game->automapFlag = 0;
 			Canvas_loadMap(cv, item - 1);
 			return 0;

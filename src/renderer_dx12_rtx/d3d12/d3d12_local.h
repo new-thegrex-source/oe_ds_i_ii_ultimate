@@ -146,7 +146,7 @@ void					 GL_Upload32( int textureId, unsigned* data, int width, int height, int
 tr_texture*				 GL_GetUITexture( int textureId );
 void					 GL_AddUITexturedQuad( float x, float y, float w, float h,
 	float s1, float t1, float s2, float t2, tr_texture* texture, const float* color );
-void					 GL_AddUITriangles( int numVerts, const float* xywstcolor, tr_texture* texture, float alphaTest, bool clamp, bool additive, const float *lightUV, const float *viewUV, bool testModelDepth );
+void					 GL_AddUITriangles( int numVerts, const float* xywstcolor, tr_texture* texture, float alphaTest, bool clamp, bool additive, const float *lightUV, const float *viewUV, bool testModelDepth, bool pbr, bool emissive );
 
 extern int			 r_invalidateDXRData;
 
@@ -178,13 +178,11 @@ public:
 
 	void  InitTexture();
 	void  RegisterTexture( const char* texturePath, int width, int height, byte* data );
-	void  BuildMegaTexture();
+	void  GetUsedSize(int& width, int& height) const;
+	void  BuildMegaTexture(byte* dest, size_t rowPitch, unsigned height);
 	void  FindMegaTile( const char* name, float& x, float& y, float& width, float& height );
 
-	byte* GetMegaBuffer() { return megaTextureBuffer; }
-
 private:
-	byte*					  megaTextureBuffer;
 	bool					  isRegistered;
 	std::vector<iceMegaEntry> megaEntries;
 	idImagePacker*			  imagePacker;

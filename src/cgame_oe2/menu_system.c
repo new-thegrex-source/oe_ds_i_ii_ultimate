@@ -249,6 +249,8 @@ void MenuSystem_setMenu(MenuSystem *ms, int menuId)
 	Canvas *cv = app->canvas;
 	int oldMenu = ms->menu;
 
+	if (oldMenu != 0xc9) ms->customMapPage = 0;
+
 	ms->cheatCombo = 0;
 	ms->digitCount = 0;
 

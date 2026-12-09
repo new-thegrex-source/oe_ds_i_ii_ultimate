@@ -362,12 +362,12 @@ struct MovingBlock {
 
 /* original size 0x5c  MenuSystem.items[96] (MenuItem_setFull, MenuSystem_addItem) */
 struct MenuItem {
-	char text[0x19];                               /* +0x0 */
-	char text2[0xe];                               /* +0x19 value text (digits right-aligned) */
-	int32_t param;                                 /* +0x28 icon (0xff none) */
-	char help[0x28];                               /* +0x2c */
-	uint16_t flags;                                /* +0x54 1 disabled/skip, 2 text line, 4 grey/owned, 8 centered, 0x10 slider/number, 0x20 notify/details, 0x40 highlight, 0x80 "< >", 0x100 large, 0x200 dim */
-	int32_t action;                                /* +0x58 value */
+	char text[64]; /* allows the same option titles as OE2 */
+	char text2[0xe];                               /* value text (digits right-aligned) */
+	int32_t param;                                 /* icon (0xff none) */
+	char help[0x28];                               /* */
+	uint16_t flags;                                /* 1 disabled/skip, 2 text line, 4 grey/owned, 8 centered, 0x10 slider/number, 0x20 notify/details, 0x40 highlight, 0x80 "< >", 0x100 large, 0x200 dim */
+	int32_t action;                                /* value */
 };
 
 /* original size 0x20  ParticleSystem.particles[64] (ParticleSystem_linkActive 0x38c4) */
@@ -1083,6 +1083,7 @@ struct MenuSystem {
 	int32_t time;                                  /* +0x2350 */
 	uint8_t dirty;                                 /* +0x2354 set on RESUME */
 	char title[0x23];                              /* +0x2355 */
+	int customMapPage;
 };
 
 /* original size 0x900  Applet.particles -> +0x1b5ebc (ParticleSystem_startup 0x29794) */

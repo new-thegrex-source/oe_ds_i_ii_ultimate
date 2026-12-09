@@ -4,10 +4,10 @@
 Переноса их игровой логики в `game` не было. Нативные варианты — альтернативная сборка
 того же клиентского модуля, а не серверный `game`.
 
-Новые каталоги: `oecoop`, `oe2coop`, `oemp`. У каждого отдельные исходные точки входа
-в `src/mods/<имя>/{game,cgame,ui}/main.c`, отдельные DLL и `vm/{game,cgame,ui}.qvm`.
-Общий каркас находится в `src/mods/common`. `oecoop` ориентирован на OE1,
-`oe2coop` на OE2; для `oemp` пока записан OE1 как исходный набор данных.
+Модули кооператива находятся в `oe`, `oe2` и `oeds`. Например, DS загружает
+`game_coop_oeds`, `cgame_coop_oeds` и `ui_coop_oeds` из DLL с суффиксом
+`x86_64.dll` или из файлов `vm/*.qvm`. Общий код лежит в `src/mods/common`,
+а соревновательный режим по-прежнему запускается из `oemp`.
 
 ## Что уже работает
 
@@ -24,7 +24,7 @@
 Загрузчики коллизий и рендерера принимают BSP 46 и 47. Автоматическая публикация
 на мастер-сервере Tremulous отключена: `sv_master1` и `sv_dlURL` пусты по умолчанию.
 
-`oecoop` и `oe2coop` остаются собираемыми каркасами. `oemp/game` получил первый
+Кооператив для трёх игр остаётся собираемым каркасом. `oemp/game` получил первый
 серверный прототип режима гномов против эльфов:
 
 - игрок автоматически попадает в менее заполненную команду; `team gnomes` и
@@ -64,10 +64,11 @@ snapshot. Отрисовка сетевой сцены, предсказание
 
 ```powershell
 cd C:\Work\oe-client.STABLE\build
-.\oe.exe +set fs_game oecoop
-.\oe.exe +set fs_game oe2coop
-.\oe.exe +set fs_game oemp
-.\oe-server.exe +set fs_game oecoop +set dedicated 1 +map renderer_fixture_46
+.\oex86_64.exe +set fs_game oe +set oe_coop 1
+.\oex86_64.exe +set fs_game oe2 +set oe_coop 1
+.\oex86_64.exe +set fs_game oeds +set oe_coop 1
+.\oex86_64.exe +set fs_game oemp
+.\oe-server.exe +set fs_game oe +set dedicated 1 +map renderer_fixture_46
 ```
 
 `renderer_fixture_46` — маленькая тестовая BSP из `tests/generate_renderer_bsp.py`.

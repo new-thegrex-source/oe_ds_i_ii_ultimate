@@ -18,6 +18,7 @@
  *    _VCLOCK, _PIPE, _SEED, _KEYLOG.
  */
 #include "oe_local.h"
+#include "../cgame_common/oe_ds_maps.h"
 
 /* Implemented by the hardware renderer bridge; also used for game-specific
  * converted maps (Doom RPG). */
@@ -107,6 +108,19 @@ typedef struct {
 	char	cmd[128];
 } scriptCmd_t;
 
+typedef struct {
+	int resource, size;
+	qboolean compiled;
+	byte *data;
+	char stem[MAX_QPATH];
+	char world[MAX_QPATH];
+	vec3_t offset;
+} oeNamedMap_t;
+
+static int OE_CustomMapMenu(int index, char *name, int capacity);
+static char (*oeCustomMaps)[MAX_QPATH];
+static int oeCustomMapCount;
+
 static struct {
 	const oeGameDesc_t	*game;
 	vm_t				*vm;
@@ -114,6 +128,7 @@ static struct {
 	byte				*mod;
 	int					modSize;
 	unzFile				ipa;
+	oeNamedMap_t		namedMap;
 
 	int					tickMs, fastTickMs;
 	int					nextTick;
@@ -260,14 +275,32 @@ static byte *OE_LoadUserFile( const char *name, unsigned wantSize, unsigned want
  * file or pk3 entry "bar/<id>" (raw, not gzipped) or "bar/<original name>".
  * The result is malloc'd; *size is set.
  */
+#include "oe_dialogpack.inc"
+
+static const char *OE_DlcNativeStem(int mapId) {
+	const char *brew = Cvar_VariableIntegerValue("r_dx12RTXActive") ? NULL : FS_DlcBrewMapStem(mapId);
+	return brew ? brew : FS_DlcMapStem(mapId);
+}
+
 static byte *OE_ResLoad( int resId, int *size ) {
 	const barEntry_t *e = Bar_Find( &oe.bar, resId );
-	const char *override = OE_ResOverride( resId );
+	const char *dlcMap = OE_DlcNativeStem(resId - 1999);
+	const char *override = dlcMap ? va("maps/%s.bsp", dlcMap) : OE_ResOverride( resId );
 	void *buf;
 	byte *data;
 	int len;
 
 	len = override ? FS_ReadFile( override, &buf ) : -1;
+	if (dlcMap) {
+		size_t begin, end;
+		if (len < 0 || !buf) return NULL;
+		if (!ScriptMapSpan(buf, len, 2, &begin, &end) ||
+		    (size_t)len - end != 2560u) {
+			FS_FreeFile(buf);
+			Com_Printf("Invalid integrated DLC map: %s\n", dlcMap);
+			return NULL;
+		}
+	}
 	if ( override && len < 0 )
 		Com_Printf( S_COLOR_YELLOW "overrides.txt: %s not found, resource %d comes from the .bar\n", override, resId );
 	if ( len < 0 )
@@ -292,14 +325,24 @@ static byte *OE_ResLoad( int resId, int *size ) {
 		free( data );
 		return NULL;
 	}
+	if (!Q_stricmp(Cvar_VariableString("fs_game"), "oe") && resId >= 6000 && resId <= 6009)
+		OE_ReplaceDialogueEvents(va("oe1_%d", resId), 1, &data, &len);
+	else if (!Q_stricmp(Cvar_VariableString("fs_game"), "oe2")) {
+		if (resId >= 2000 && resId <= 2013)
+			OE_ReplaceDialogueEvents(va("oe2_%d", resId), 2, &data, &len);
+		else if (resId == 1002)
+			OE2_ReplaceDialogueStrings(&data, &len);
+	}
 	*size = len;
 	return data;
 }
 
 static int OE_ResSize( int resId ) {
 	const barEntry_t *e;
+	const char *dlcMap = OE_DlcNativeStem(resId - 1999);
 	const char *override = OE_ResOverride( resId );
 	int len = override ? FS_ReadFile( override, NULL ) : -1;
+	if (dlcMap) return FS_ReadFile(va("maps/%s.bsp", dlcMap), NULL);
 	if ( len >= 0 )
 		return len;
 	len = FS_ReadFile( va( "bar/%d", resId ), NULL );
@@ -308,7 +351,28 @@ static int OE_ResSize( int resId ) {
 	e = Bar_Find( &oe.bar, resId );
 	if ( e && e->name[0] && ( len = FS_ReadFile( va( "bar/%s", e->name ), NULL ) ) >= 0 )
 		return len;
+	if (e && ((!Q_stricmp(Cvar_VariableString("fs_game"), "oe") && resId >= 6000 && resId <= 6009) ||
+	          (!Q_stricmp(Cvar_VariableString("fs_game"), "oe2") && (resId == 1002 || (resId >= 2000 && resId <= 2013))))) {
+		byte *contents = OE_ResLoad(resId, &len);
+		if (!contents) return -1;
+		free(contents);
+		return len;
+	}
 	return e ? Bar_UncompressedSize( &oe.bar, e ) : -1;
+}
+
+int OE_EditorReadResource(int id, void *buffer, int capacity) {
+	int size = 0;
+	byte *data;
+	if (!buffer)
+		return OE_ResSize(id);
+	data = OE_ResLoad(id, &size);
+	if (!data)
+		return -1;
+	if (capacity >= size)
+		Com_Memcpy(buffer, data, size);
+	free(data);
+	return size;
 }
 
 static unsigned OE_WavU16( const byte *p ) { return p[0] | (unsigned)p[1] << 8; }
@@ -699,11 +763,20 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 		return handle;
 	}
 	case OE_TRAP_RES_SIZE:
+		if ( oe.namedMap.data && !oe.game->dsRom && args[1] == oe.namedMap.resource )
+			return oe.namedMap.size;
 		return OE_ResSize( (int)args[1] );
 	case OE_TRAP_RES_READ: {
 		int len, size = (int)args[3];
 		byte *data;
-		if ( !OE_Range( args[2], size ) || !( data = OE_ResLoad( (int)args[1], &len ) ) )
+		if ( !OE_Range( args[2], size ) )
+			return 0;
+		if ( oe.namedMap.data && !oe.game->dsRom && args[1] == oe.namedMap.resource ) {
+			len = MIN( size, oe.namedMap.size );
+			Com_Memcpy( VMA( 2 ), oe.namedMap.data, len );
+			return len;
+		}
+		if ( !( data = OE_ResLoad( (int)args[1], &len ) ) )
 			return 0;
 		if ( len > size )
 			len = size;
@@ -799,6 +872,10 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 		if ( !oe.hw || !OE_Range( args[1], sizeof( oeHwScene_t ) ) )
 			return 0;
 		s = VMA( 1 );
+		if ( s->screenPitch == 0 && args[4] == 0 ) {
+			CL_HwScene( s, NULL, NULL, NULL );
+			return 0;
+		}
 		if ( s->numQuads < 0 || s->numQuads > OE_HW_MAX_QUADS || s->numLights < 0 || s->numLights > OE_HW_MAX_LIGHTS || s->rect[0] < 0 || s->rect[1] < 0 ||
 			s->rect[2] <= 0 || s->rect[3] <= 0 || s->rect[2] > s->screenPitch || s->screenPitch > OE_MAX_SCREEN ||
 			s->rect[3] > OE_MAX_SCREEN ) {
@@ -926,7 +1003,10 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 		   !OE_Range(args[2],((c->height-1)*c->pitch+c->width)*2))return 0;
 		return OE_HdSprite(c,VMA(2));
 	}
-	case OE_TRAP_HW_MAP:CL_BrewDsMap((int)args[1]);return 0;
+	case OE_TRAP_HW_MAP:
+		OE_ResSetMapTexels(OE_DlcNativeStem((int)args[1] - 1999));
+		CL_BrewDsMap((int)args[1]);
+		return 0;
 	case OE_TRAP_HW_GAME_MAP: {
 		const char *name = (const char *)args[1];
 		const char *p;
@@ -957,8 +1037,11 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 	}
 	case OE_TRAP_DS_FILE: {
 		int size = (int)args[3];
+		int named;
 		if ( !oe.game || !oe.game->dsRom || size < 0 || ( args[2] && !OE_Range( args[2], size ) ) )
 			return -1;
+		named = OE_ReadNamedDsBSP(VMA(1),args[2] ? VMA(2) : NULL,size);
+		if ( named >= 0 ) return named;
 		return CL_DsFile( VMA( 1 ), args[2] ? VMA( 2 ) : NULL, args[2] ? size : 0 );
 	}
 	case OE_TRAP_DS_MAP:
@@ -974,6 +1057,21 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 		/* ahead of what is queued, run once the module returns (never inside it) */
 		Cbuf_ExecuteText( EXEC_INSERT, va( "%s\n", (const char *)VMA( 1 ) ) );
 		return 0;
+	case OE_TRAP_CUSTOM_MAP: {
+		const int index = (int)args[1], capacity = (int)args[3];
+		if (index == -1) return OE_CustomMapMenu(index,NULL,0);
+		if (index == -2) return oe.namedMap.data != NULL;
+		if (index <= -3) {
+			if (!oe.namedMap.compiled || !oe.namedMap.data || index < -32771 ||
+			    (!oe.game->dsRom && Q_stricmp(oe.game->dir, "oe2"))) return 0;
+			if (index == -3)
+				return OE_CompiledMapString(oe.namedMap.data,oe.namedMap.size,oe.game->dsRom ? qtrue : qfalse,-1,NULL,0);
+			if (capacity <= 0 || capacity > 4096 || !OE_Range(args[2],capacity)) return 0;
+			return OE_CompiledMapString(oe.namedMap.data,oe.namedMap.size,oe.game->dsRom ? qtrue : qfalse,-4-index,VMA(2),capacity);
+		}
+		if (capacity <= 0 || capacity > MAX_QPATH || !OE_Range(args[2],capacity)) return 0;
+		return OE_CustomMapMenu(index,VMA(2),capacity);
+	}
 
 	case OE_TRAP_SND_LOAD:
 		return OE_SndLoad( (int)args[1] );
@@ -1185,15 +1283,389 @@ static int OE_PhoneKeyArg( void ) {
 	return 0;
 }
 
-/* "oemap N", "devoemap N": a level of the game's own .bar (the module checks and loads it), shown by the
-   game again instead of a Quake 3 map (map, devmap) */
+#define DS_MAP_NAME(name, group) name,
+static const char *const oeDsMapNames[] = { OE_DS_MAP_TABLE(DS_MAP_NAME) };
+#undef DS_MAP_NAME
+
+static qboolean OE_DsLevelId( int resource ) {
+	return resource >= 6000 && resource - 6000 < ARRAY_LEN(oeDsMapNames) &&
+		Q_stricmp(oeDsMapNames[resource - 6000], "map_menu") != 0;
+}
+
+const char *OE_EditorLevelStem(int slot) {
+	const char *replacement;
+	if (!oe.game || slot<1) return NULL;
+	if (oe.game->dsRom)
+		return OE_DsLevelId(5999+slot) ? va("oeds_%s",oeDsMapNames[slot-1]) : NULL;
+	if (!Q_stricmp(oe.game->dir,"oe2")) {
+		replacement=FS_DlcMapStem(slot);
+		if (replacement) return replacement;
+		return slot<=14 ? va("oe2_%d",1999+slot) : NULL;
+	}
+	if (!Q_stricmp(oe.game->dir,"oe") && slot<=9) return va("oe1_%d",5999+slot);
+	return NULL;
+}
+
+const char *OE_NamedMapOverride( int resource ) {
+	return oe.namedMap.data && oe.namedMap.resource == resource ? oe.namedMap.stem :
+		FS_DlcMapStem(resource - 1999);
+}
+
+qboolean OE_CustomMapWorld(const char *stem, char *world, vec3_t offset) {
+	if (!oe.namedMap.world[0] || !stem || Q_stricmp(oe.namedMap.stem,stem)) return qfalse;
+	Q_strncpyz(world,oe.namedMap.world,MAX_QPATH);
+	VectorCopy(oe.namedMap.offset,offset);
+	return qtrue;
+}
+
+const char *OE_NamedDsMapOverride( const char *name ) {
+	return oe.namedMap.data && oe.game && oe.game->dsRom && OE_DsLevelId(oe.namedMap.resource) &&
+		!Q_stricmp(name, oeDsMapNames[oe.namedMap.resource - 6000]) ? oe.namedMap.stem : NULL;
+}
+
+int OE_ReadNamedDsBSP( const char *path, void *buffer, int capacity ) {
+	if ( !oe.namedMap.data || !oe.game || !oe.game->dsRom || !OE_DsLevelId(oe.namedMap.resource) ||
+	     Q_stricmp(path, va("maps/%s.bsp", oeDsMapNames[oe.namedMap.resource - 6000])) )
+		return -1;
+	if ( buffer && capacity >= oe.namedMap.size )
+		Com_Memcpy(buffer, oe.namedMap.data, oe.namedMap.size);
+	return oe.namedMap.size;
+}
+
+static int OE_StockMapResource( const char *name, qboolean oe2, qboolean ds ) {
+	int i;
+	if (oe2)
+		for (i = 1; i <= OE2_DLC_LAST_MAP; ++i) {
+			const char *stem = FS_DlcMapStem(i);
+			if (stem && !Q_stricmp(name, stem)) return i + 1999;
+		}
+	if ( ds ) {
+		if ( !Q_stricmpn(name, "oeds_", 5) ) name += 5;
+		for ( i = 0; i < ARRAY_LEN(oeDsMapNames); ++i )
+			if ( OE_DsLevelId(6000+i) && !Q_stricmp(name, oeDsMapNames[i]) ) return 6000+i;
+		return 0;
+	}
+	for ( i = oe2 ? 2000 : 6000; i <= (oe2 ? 2013 : 6008); ++i ) {
+		const barEntry_t *entry = Bar_Find(&oe.bar,i);
+		if ( !Q_stricmp(name, va(oe2 ? "oe2_%d" : "oe1_%d", i)) ||
+		     (entry && !Q_stricmp(va("%s.bsp",name),entry->name)) )
+			return i;
+	}
+	return 0;
+}
+
+static byte *OE_ReadStockMap(int resource, qboolean ds, int *length) {
+	char path[MAX_QPATH];
+	byte *bytes;
+	if (!ds) return OE_ResLoad(resource,length);
+	if (!OE_DsLevelId(resource)) return NULL;
+	Com_sprintf(path,sizeof(path),"maps/%s.bsp",oeDsMapNames[resource-6000]);
+	*length=CL_DsFile(path,NULL,0);
+	if (*length<=0) return NULL;
+	bytes=malloc(*length);
+	if (bytes && CL_DsFile(path,bytes,*length)!=*length) {
+		free(bytes);
+		bytes=NULL;
+	}
+	return bytes;
+}
+
+byte *OE_ReadImportTemplate(const char *name, qboolean oe2, qboolean ds, int *resource, int *size) {
+	*resource = name ? OE_StockMapResource(name,oe2,ds) : oe2 ? 2000 : 6000;
+	return *resource ? OE_ReadStockMap(*resource,ds,size) : NULL;
+}
+
+int OE_EditorBuildNativeBSP(const char *proc, const char *source, void *buffer, int capacity) {
+	qboolean oe2, ds;
+	if (!oe.game) return -1;
+	oe2=!Q_stricmp(oe.game->dir,"oe2");
+	ds=oe.game->dsRom!=NULL;
+	if (!oe2 && !ds && Q_stricmp(oe.game->dir,"oe")) return -1;
+	return OE_CompileMapBSP(proc,source,oe2,ds,buffer,capacity);
+}
+
+static unsigned OE_MapU16( const byte *data ) {
+	return data[0] | ((unsigned)data[1] << 8);
+}
+
+/* Native editor exports keep the original node topology. Identify the
+ * campaign slot by its save key and node table, and validate the variable
+ * sections before the phone loaders read the replacement. */
+static qboolean OE_MatchesMapTemplate( const byte *data, int size, const byte *original, int originalSize,
+	qboolean oe2, qboolean ds ) {
+	const int header = oe2 || ds ? 25 : 39;
+	const int lineSize = oe2 || ds ? 10 : 9;
+	unsigned lines, standing, placed, events, commands;
+	int pos;
+	if ( size < header+2 || originalSize < header+2 || memcmp(data,original,5) )
+		return qfalse;
+	pos = header+2+10*OE_MapU16(data+header);
+	if ( pos+2 > size || pos+2 > originalSize || memcmp(data+header,original+header,pos+2-header) )
+		return qfalse;
+	lines = OE_MapU16(data+pos);
+	pos += 2+lines*lineSize;
+	if ( pos+4 > size || pos+4 > originalSize )
+		return qfalse;
+	standing = OE_MapU16(data+pos);
+	placed = OE_MapU16(data+pos+2);
+	if ( standing+placed > 700 )
+		return qfalse;
+	pos += 4+standing*(ds ? 6 : 5)+placed*7;
+	if ( ds ) {
+		unsigned emitters;
+		if ( pos+4 > size ) return qfalse;
+		emitters = OE_WavU32(data+pos);
+		if ( emitters > (unsigned)(size-pos-4)/8 ) return qfalse;
+		pos += 4+emitters*8;
+	}
+	if ( pos+2 > size ) return qfalse;
+	events = OE_MapU16(data+pos);
+	pos += 2+events*(oe2 || ds ? 6 : 4);
+	if ( events > 1024 || pos+2 > size ) return qfalse;
+	commands = OE_MapU16(data+pos);
+	return commands <= 4096 && pos+2+commands*9 <= size;
+}
+
+static int OE_TemplateResource( const byte *data, int size, qboolean oe2, qboolean ds ) {
+	int resource;
+	for ( resource = oe2 ? 2000 : 6000; resource <= (oe2 ? 2013 : ds ? 6013 : 6008); ++resource ) {
+		int length = 0;
+		qboolean match;
+		byte *original = OE_ReadStockMap(resource,ds,&length);
+		match = original && OE_MatchesMapTemplate(data,size,original,length,oe2,ds);
+		free(original);
+		if ( match ) return resource;
+	}
+	return 0;
+}
+
+static qboolean OE_LoadGameMap( const char *name, const char *nativeBsp, const char *world,
+                               const char *source, qboolean dev ) {
+	oeNamedMap_t next = {0}, previous;
+	qboolean oe2, ds, fresh, started, compiled=qfalse;
+	int resource;
+	if ( !oe.vm || !oe.game || (Q_stricmp(oe.game->dir,"oe") && Q_stricmp(oe.game->dir,"oe2") &&
+	     Q_stricmp(oe.game->dir,"oeds")) )
+		return qfalse;
+	oe2 = !Q_stricmp(oe.game->dir,"oe2");
+	ds = oe.game->dsRom != NULL;
+	resource = OE_StockMapResource(name,oe2,ds);
+	if ( nativeBsp ) {
+		fileHandle_t file = 0;
+		const int size = FS_FOpenFileRead(nativeBsp,&file,qtrue);
+		if ( size > 0 && size <= 8*1024*1024 ) {
+			next.data = malloc(size);
+			if ( next.data && FS_Read(next.data,size,file)==size && next.data[0]==(oe2 ? 10 : 7) ) {
+				next.resource=OE_ReadCompiledMap(next.data,size,oe2,ds,next.offset);
+				next.compiled=next.resource>0;
+				compiled=next.resource!=0;
+				if (!compiled) next.resource=OE_TemplateResource(next.data,size,oe2,ds);
+			}
+		}
+		if ( file ) FS_FCloseFile(file);
+		if ( next.resource ) {
+			Q_strncpyz(next.stem,name,sizeof(next.stem));
+			next.size = size;
+			resource = next.resource;
+		} else {
+			free(next.data);
+			next.data = NULL;
+			Com_Printf("%s: native BSP does not match an editor template for %s\n",nativeBsp,oe.game->dir);
+		}
+	}
+	if (world && !next.data) {
+		next.data = OE_ImportMap(world,source,oe2,ds,&resource,&next.size,next.offset);
+		if (!next.data) {
+			Com_Printf("%s: could not build a playable OE floor grid.\n",world);
+			return qfalse;
+		}
+		next.resource = resource;
+		Q_strncpyz(next.stem,name,sizeof(next.stem));
+	}
+	if (world) Q_strncpyz(next.world,world,sizeof(next.world));
+	if ( !resource || (!next.data && !ds && OE_ResSize(resource)<=0) )
+		return qfalse;
+	previous = oe.namedMap;
+	fresh = next.data || previous.data;
+	oe.namedMap = next;
+	OE_FilesSetMap(next.stem);
+	Cmd_SaveCmdContext();
+	Cmd_TokenizeString(va("oe_namedmap %d %d %d",oe2 ? resource-1999 : resource,fresh,dev));
+	started = VM_Call(oe.vm,OE_GAME_CONSOLE_COMMAND) == 1;
+	Cmd_RestoreCmdContext();
+	if ( !started ) {
+		oe.namedMap = previous;
+		OE_FilesSetMap(previous.stem);
+		free(next.data);
+		Com_Printf("The %s game module could not start %s. Check that its DLL/QVM is current.\n",oe.game->dir,name);
+		return qfalse;
+	}
+	free(previous.data);
+	CL_HwLeaveQ3();
+	CL_HwSelectGameBSP(NULL);
+	Com_Printf("map %s: %s game level %d%s\n",name,oe.game->title,resource,
+		compiled ? " (compiled native BSP)" : world ? " (custom world)" : next.data ? " (editor BSP)" : "");
+	return qtrue;
+}
+
+qboolean OE_LoadNamedMap(const char *name, const char *nativeBsp, qboolean dev) {
+	if (strlen(name)>=MAX_QPATH ||
+	    (nativeBsp && strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=strlen(name)))
+		nativeBsp=NULL;
+	return OE_LoadGameMap(name,nativeBsp,NULL,NULL,dev);
+}
+
+typedef struct {
+	char nativeBsp[MAX_QPATH], world[MAX_QPATH], source[MAX_QPATH];
+} oeMapPaths_t;
+
+static qboolean OE_ParseCustomStem(const char *name, char *stem) {
+	const char *ext = COM_GetExtension(name);
+	if (!Q_stricmpn(name,"maps/",5)) name+=5;
+	if (!name[0] || name[0]=='/' || strlen(name)>=MAX_QPATH-5 || strstr(name,"..") ||
+	    strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/-.")!=strlen(name))
+		return qfalse;
+	if (!Q_stricmp(ext,"bsp") || !Q_stricmp(ext,"proc") || !Q_stricmp(ext,"map"))
+		COM_StripExtension(name,stem,MAX_QPATH);
+	else
+		Q_strncpyz(stem,name,MAX_QPATH);
+	return stem[0] && stem[strlen(stem)-1]!='/' && strlen(stem)<MAX_QPATH-16;
+}
+
+static qboolean OE_IsNativeBSP(const char *path) {
+	fileHandle_t f=0;
+	byte version=0;
+	const int size=FS_FOpenFileRead(path,&f,qtrue);
+	if (f) {
+		if (size>=25) FS_Read(&version,1,f);
+		FS_FCloseFile(f);
+	}
+	return version==(!Q_stricmp(oe.game->dir,"oe2") ? 10 : 7);
+}
+
+static qboolean OE_ResolveCustomMap(const char *stem, oeMapPaths_t *paths) {
+	char bsp[MAX_QPATH], proc[MAX_QPATH], companion[MAX_QPATH];
+	Com_Memset(paths,0,sizeof(*paths));
+	Com_sprintf(bsp,sizeof(bsp),"maps/%s.bsp",stem);
+	Com_sprintf(proc,sizeof(proc),"maps/%s.proc",stem);
+	Com_sprintf(companion,sizeof(companion),"maps/%s.native.bsp",stem);
+	if (OE_IsNativeBSP(bsp)) Q_strncpyz(paths->nativeBsp,bsp,sizeof(paths->nativeBsp));
+	else if (OE_IsNativeBSP(companion)) Q_strncpyz(paths->nativeBsp,companion,sizeof(paths->nativeBsp));
+	if (oe.hw) {
+		if (Cvar_VariableIntegerValue("r_dx12RTXActive") && FS_ReadFile(proc,NULL)>0) {
+			Q_strncpyz(paths->world,proc,sizeof(paths->world));
+			Com_sprintf(paths->source,sizeof(paths->source),"maps/%s.map",stem);
+		} else if (CL_MapIsQuakeBSP(bsp)) {
+			Q_strncpyz(paths->world,bsp,sizeof(paths->world));
+		}
+	}
+	return paths->nativeBsp[0] || paths->world[0];
+}
+
+static int OE_MapNameCompare(const void *a, const void *b) {
+	return Q_stricmp(a,b);
+}
+
+static int OE_CustomMapMenu(int index, char *name, int capacity) {
+	if (index == -1) {
+		static const char *extensions[]={".bsp",".proc"};
+		int i;
+		free(oeCustomMaps);
+		oeCustomMaps=NULL;
+		oeCustomMapCount=0;
+		if (!oe.game || (Q_stricmp(oe.game->dir,"oe") && Q_stricmp(oe.game->dir,"oe2") &&
+		    Q_stricmp(oe.game->dir,"oeds"))) return 0;
+		for (i=0;i<ARRAY_LEN(extensions);++i) {
+			int n,j;
+			char **files=FS_ListFilesRecursive("maps",extensions[i],&n);
+			char (*grown)[MAX_QPATH]=realloc(oeCustomMaps,(oeCustomMapCount+n+1)*sizeof(*grown));
+			if (!grown) {
+				FS_FreeFileList(files);
+				break;
+			}
+			oeCustomMaps=grown;
+			for (j=0;j<n;++j) {
+				oeMapPaths_t paths;
+				char stem[MAX_QPATH];
+				int stockResource;
+				if (!OE_ParseCustomStem(files[j],stem)) continue;
+				if (!Q_stricmp(COM_GetExtension(stem),"native") && i==0)
+					COM_StripExtension(stem,stem,sizeof(stem));
+				stockResource = strchr(stem,'/') ? 0 :
+					OE_StockMapResource(stem,!Q_stricmp(oe.game->dir,"oe2"),oe.game->dsRom!=NULL);
+				if ((stockResource && !FS_DlcMapStem(stockResource - 1999)) ||
+				    !OE_ResolveCustomMap(stem,&paths)) continue;
+				Q_strncpyz(oeCustomMaps[oeCustomMapCount++],stem,MAX_QPATH);
+			}
+			FS_FreeFileList(files);
+		}
+		if (oeCustomMapCount) {
+			int unique=1;
+			qsort(oeCustomMaps,oeCustomMapCount,sizeof(*oeCustomMaps),OE_MapNameCompare);
+			for (i=1;i<oeCustomMapCount;++i)
+				if (Q_stricmp(oeCustomMaps[unique-1],oeCustomMaps[i]))
+					Q_strncpyz(oeCustomMaps[unique++],oeCustomMaps[i],MAX_QPATH);
+			oeCustomMapCount=unique;
+		}
+		return oeCustomMapCount;
+	}
+	if (index<0 || index>=oeCustomMapCount || strlen(oeCustomMaps[index])>=capacity) return 0;
+	Q_strncpyz(name,oeCustomMaps[index],capacity);
+	return 1;
+}
+
 static void OE_Oemap_f( void ) {
+	const char *arg=Cmd_Argv(1);
+	const qboolean dev=!Q_stricmp(Cmd_Argv(0),"devoemap");
+	char stem[MAX_QPATH];
+	oeMapPaths_t paths;
+	qboolean oe2, ds;
+	int resource=0;
 	if ( !oe.vm ) {
 		Com_Printf( "%s: no game is running\n", Cmd_Argv( 0 ) );
 		return;
 	}
-	CL_HwLeaveQ3();
-	VM_Call( oe.vm, OE_GAME_CONSOLE_COMMAND );
+	oe2=!Q_stricmp(oe.game->dir,"oe2");
+	ds=oe.game->dsRom!=NULL;
+	if (Cmd_Argc()==1) {
+		VM_Call(oe.vm,OE_GAME_CONSOLE_COMMAND);
+		Com_Printf("Custom maps: %s <name in maps/>\n",Cmd_Argv(0));
+		return;
+	}
+	if (!oe2 && !ds && Q_stricmp(oe.game->dir,"oe")) {
+		CL_HwLeaveQ3();
+		VM_Call(oe.vm,OE_GAME_CONSOLE_COMMAND);
+		return;
+	}
+	if (Cmd_Argc()!=2 || !OE_ParseCustomStem(arg,stem)) {
+		Com_Printf("usage: %s <level number or name in maps/>\n",Cmd_Argv(0));
+		return;
+	}
+	if (!strchr(stem,'/')) {
+		if (strspn(stem,"0123456789")==strlen(stem) && strlen(stem)<=4) {
+			const int n=atoi(stem);
+			if (oe2 && ((n>=1 && n<=14) || FS_DlcMapStem(n))) resource=1999+n;
+			else if (!oe2 && n>=1 && n<=(ds ? 14 : 9)) resource=5999+n;
+			else if (oe2 && n>=2000 && n<=2013) resource=n;
+			else if (!oe2 && n>=6000 && n<=(ds ? 6013 : 6008)) resource=n;
+		} else {
+			resource=OE_StockMapResource(stem,oe2,ds);
+		}
+		if (resource) {
+			const char *dlcMap = FS_DlcMapStem(resource - 1999);
+			if (ds) Com_sprintf(stem,sizeof(stem),"oeds_%s",oeDsMapNames[resource-6000]);
+			else if (dlcMap) Q_strncpyz(stem, dlcMap, sizeof(stem));
+			else Com_sprintf(stem,sizeof(stem),oe2 ? "oe2_%d" : "oe1_%d",resource);
+			if (!OE_LoadNamedMap(stem,NULL,dev)) Com_Printf("%s: level unavailable.\n",stem);
+			return;
+		}
+	}
+	if (OE_ResolveCustomMap(stem,&paths)) {
+		OE_LoadGameMap(stem,paths.nativeBsp[0] ? paths.nativeBsp : NULL,
+			paths.world[0] ? paths.world : NULL,paths.source,dev);
+		return;
+	}
+	Com_Printf("%s: no playable map found in maps/ for the active renderer.\n",stem);
 }
 
 static void OE_PhoneKeyDown_f( void ) { OE_PhoneKey( OE_PhoneKeyArg(), qtrue ); }
@@ -1314,6 +1786,7 @@ static void OE_GamepadRemap_f( void ) {
 /* ================================================================ lifecycle */
 
 static void OE_Game_f( void );
+static void OE_Dlc_f( void );
 
 /* Queued from the title menus; never unload a VM inside its syscall. */
 static void OE_Language_f(void) {
@@ -1342,7 +1815,7 @@ void OE_Init( void ) {
 	oe_fast = Cvar_Get( "oe_fast", "0", CVAR_ARCHIVE );
 	oe_screen = Cvar_Get( "oe_screen", "", CVAR_ARCHIVE | CVAR_LATCH );	// "": fit the window, "phone": the game's own, or WxH
 	oe_hd = Cvar_Get( "oe_hd", "1", CVAR_ARCHIVE | CVAR_LATCH );	// draw at the window's resolution (DLL module only)
-	oe_hudScale = Cvar_Get( "oe_hudScale", "0", CVAR_ARCHIVE );	// window pixels per game pixel, 0: about the phone's height (read at start)
+	oe_hudScale = Cvar_Get( "oe_hudScale", "1", CVAR_ARCHIVE );	// window pixels per game pixel, 0: automatic (read at start)
 	Cvar_Get( "d2wolf_useTinyGL", "0", CVAR_ARCHIVE );	// 1: original view; 0: renderer path for the RPG games
 	Cvar_Get( "oe_softkeyBar", "1", CVAR_ARCHIVE );	// the games' bottom soft-key bar (read when a game lays out its screen)
 	Cvar_Get( "oe_seed", "", CVAR_TEMP );
@@ -1365,6 +1838,7 @@ void OE_Init( void ) {
 	Cmd_AddCommand("gamepad_menu_start",OE_GamepadMenuStart_f);
 	Cmd_AddCommand( "gamepad_remap", OE_GamepadRemap_f );
 	Cmd_AddCommand( "game", OE_Game_f );
+	Cmd_AddCommand( "oe_dlc", OE_Dlc_f );
 	// 1 only when oe.exe started without fs_game: the base folder's menus (vm/ui.qvm) are up
 	Cvar_Get( "vm_use_idtech3_ui", "0", CVAR_ROM );
 	OE_AudioInit();
@@ -1386,10 +1860,8 @@ void OE_Shutdown( void ) {
  * 384x216 times 5). "phone" keeps the game's own screen, "WxH" sets one (the
  * ports' --screen). The game lays out screens from 128x128 to 640x640.
  *
- * Only a DLL module draws at the device resolution (oe_hd 1): the bytecode
- * interpreter is far too slow for it, so a QVM draws the game screen and the
- * window magnifies it. Without a window (oe-headless) the screen is the
- * phone's, as the QA traces expect.
+ * The hardware-backed BREW games can also use a high-resolution overlay in
+ * a QVM. Limit that overlay to fit alongside world data in the VM heap.
  */
 static int OE_ScreenLayout( int *w, int *h ) {
 	int winW, winH, scale = 1, sw, sh;
@@ -1425,13 +1897,19 @@ static int OE_ScreenLayout( int *w, int *h ) {
 			scale = 1;
 		}
 	}
-	if ( winW <= 0 || winH <= 0 || !oe_hd->integer || !VM_IsNative( oe.vm ) )
+	if ( winW <= 0 || winH <= 0 || !oe_hd->integer )
 		return 1;
 	/* manual sizes: as large as fits */
 	if ( scale == 1 ) {
 		scale = winW / *w < winH / *h ? winW / *w : winH / *h;
 		if ( scale < 1 )
 			scale = 1;
+	}
+	if ( !VM_IsNative( oe.vm ) ) {
+		if ( !CL_HwAvailable() || ( Q_stricmp( oe.game->dir, "oe" ) && Q_stricmp( oe.game->dir, "oe2" ) ) )
+			return 1;
+		while ( scale > 1 && (int64_t)*w * *h * scale * scale > 2560 * 1440 )
+			scale--;
 	}
 	return scale;
 }
@@ -1472,6 +1950,7 @@ qboolean OE_StartGame( void ) {
 	/* (Orcs & Elves DS: +set oe_dsViewer 1 explores the cartridge's maps instead of the game) */
 	if ( !( game->dsRom && Cvar_VariableIntegerValue( "oe_dsViewer" ) ) && OE_StartModule() )
 		return qtrue;
+	if (FS_DlcOwnModules()) return qfalse;
 	if ( game->dsRom ) {
 		/* without its module (or the Orcs & Elves .bar / .mod it needs): the cartridge's maps */
 		OE_StopGame();
@@ -1487,6 +1966,8 @@ qboolean OE_StartGame( void ) {
 static qboolean OE_StartModule( void ) {
 	int w, h, r, scale;
 	qboolean compatScreen;
+	const char *moduleName = FS_DlcModuleName();
+	if (!moduleName[0]) moduleName = oe.game->moduleName ? oe.game->moduleName : OE_GAME_MODULE;
 
 	if ( oe.game->barName && oe.game->modName ) {
 		int size;
@@ -1508,11 +1989,11 @@ static qboolean OE_StartModule( void ) {
 	/* custom gamepad layout (written by the remap UI) overrides defaults */
 	Cbuf_AddText( "exec gamepad_custom.cfg\ngamepad_menu_start\n" );
 
-	oe.vm = VM_Create( oe.game->moduleName ? oe.game->moduleName : OE_GAME_MODULE,
+	oe.vm = VM_Create( moduleName,
 		OE_SystemCalls, oe.game->forceQvm ? VMI_BYTECODE : (vmInterpret_t)vm_oegame->integer );
 	if ( !oe.vm ) {
 		Com_Printf( S_COLOR_RED "Cannot load the game module (vm/%s.qvm in %s).\n",
-			oe.game->moduleName ? oe.game->moduleName : OE_GAME_MODULE, oe.game->dir );
+			moduleName, oe.game->dir );
 		OE_StopGame();
 		return qfalse;
 	}
@@ -1523,7 +2004,7 @@ static qboolean OE_StartModule( void ) {
 		oe.tickMs = 15;
 	if ( oe.fastTickMs <= 0 )
 		oe.fastTickMs = oe.tickMs;
-	OE_ResInit( &oe.bar, !VM_IsNative( oe.vm ) );	/* a mod's overrides (oe_res.c) */
+	OE_ResInit( &oe.bar );	/* a mod's overrides (oe_res.c) */
 	w = VM_Call( oe.vm, OE_GAME_INFO, OE_INFO_SCREEN_WIDTH );
 	h = VM_Call( oe.vm, OE_GAME_INFO, OE_INFO_SCREEN_HEIGHT );
 	compatScreen = oe.game->ipaPackages && VM_Call( oe.vm, OE_GAME_INFO, OE_INFO_RPG_COMPAT_SCREEN ) == 1;
@@ -1554,6 +2035,8 @@ static qboolean OE_StartModule( void ) {
 	if ( oe.hw && !OE_ResWantsHd() )
 		scale = 1;	/* (with a mod's HD pictures the screen stays at the window's size; the
 					 * software view then only does its game work, the GPU draws it) */
+	Com_DPrintf( "%s: UI %dx%d, overlay %dx%d (%s)\n", oe.game->title, w, h,
+		w * scale, h * scale, VM_IsNative( oe.vm ) ? "DLL" : "QVM" );
 
 	Sys_SetWindowTitle( oe.game->title );
 	oe.vnow = 1000;
@@ -1627,6 +2110,11 @@ static void OE_FreeGame( qboolean callShutdown ) {
 	}
 	OE_AudioFreeAll();
 	OE_FilesShutdown();
+	free(oe.namedMap.data);
+	Com_Memset(&oe.namedMap,0,sizeof(oe.namedMap));
+	free(oeCustomMaps);
+	oeCustomMaps=NULL;
+	oeCustomMapCount=0;
 	OE_ResShutdown();
 	if ( oe.hw )
 		CL_HwReset();
@@ -1825,6 +2313,7 @@ static void OE_UseFolder( const char *dir ) {
 
 qboolean OE_SwitchGame( const char *dir ) {
 	const oeGameDesc_t *g = OE_GameForDir( dir );
+	const qboolean wasDlc = FS_DlcId()[0] != '\0';
 	char why[MAX_STRING_CHARS];
 
 	if ( !g ) {
@@ -1841,6 +2330,10 @@ qboolean OE_SwitchGame( const char *dir ) {
 	Cvar_Set2( "vm_use_idtech3_ui", "0", qtrue );	// a game: the menus' module is not used
 	SV_Shutdown("Starting single-player game");
 	OE_UseFolder( g->dir );
+	if (wasDlc) {
+		CL_DsAssetsChanged();
+		CL_Vid_Restart_f();
+	}
 	Cvar_Set( "ui_gameError", "" );
 	Hunk_SetMark();
 	if ( OE_StartGame() ) {
@@ -1854,6 +2347,32 @@ qboolean OE_SwitchGame( const char *dir ) {
 	Cvar_Set( "ui_gameError", why );
 	OE_ShowMenus();
 	return qfalse;
+}
+
+/* Invoked by the game's menu after the active VM has returned to the engine. */
+static void OE_Dlc_f(void) {
+	long index;
+	char *end;
+	qboolean starting;
+	const oeGameDesc_t *game = oe.game;
+	if (!game || (Q_stricmp(game->dir, "oe") && Q_stricmp(game->dir, "oe2") &&
+	    Q_stricmp(game->dir, "oeds")) || Cmd_Argc() != 2) return;
+	index = strtol(Cmd_Argv(1), &end, 10);
+	if (*end || !Cmd_Argv(1)[0] || index < -1 || index > 64 || !FS_ChooseDlc((int)index)) return;
+	starting = index >= 0;
+	if (!starting && !FS_DlcId()[0]) return;
+	OE_StopGame();
+	FS_SwitchGame();
+	CL_DsAssetsChanged();
+	CL_Vid_Restart_f();
+	if ((!starting || FS_DlcId()[0]) && OE_StartGame()) return;
+	Com_Printf(S_COLOR_RED "Could not start the selected DLC. Restoring %s.\n", game->title);
+	OE_StopGame();
+	FS_ChooseDlc(-1);
+	FS_SwitchGame();
+	CL_DsAssetsChanged();
+	CL_Vid_Restart_f();
+	OE_StartOrDie();
 }
 
 /* game <dir>: leaves the menus (or the game) for that game */

@@ -61,7 +61,14 @@
   </ItemDefinitionGroup>
   <PropertyGroup>
     <NvidiaSdkRoot Condition="'$(NvidiaSdkRoot)'==''">$(OeRoot)..\OE-NVIDIA-SDK</NvidiaSdkRoot>
+    <StreamlineSdkRoot Condition="'$(StreamlineSdkRoot)'==''">$(NvidiaSdkRoot)\StreamlineSDK</StreamlineSdkRoot>
   </PropertyGroup>
+  <ItemDefinitionGroup Condition="Exists('$(StreamlineSdkRoot)\include\sl_dlss_g.h')">
+    <ClCompile>
+      <PreprocessorDefinitions>OE_HAS_STREAMLINE_SDK;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(StreamlineSdkRoot)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="Exists('$(NvidiaSdkRoot)\HBAOPlus\include\GFSDK_SSAO.h')">
     <ClCompile>
       <PreprocessorDefinitions>OE_HAS_HBAO_SDK;%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -125,6 +132,7 @@
     <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_clear.cpp" />
     <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_composite.cpp" />
     <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_nvidia.cpp" />
+    <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_framegen.cpp" />
     <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_main.cpp" />
     <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_raytrace_cleanup.cpp" />
     <None Include="..\src\renderer_dx12_rtx\d3d12\d3d12_raytrace_entities.cpp" />
@@ -157,6 +165,12 @@
           Condition="Exists('$(NvidiaSdkRoot)\HBAOPlus\LICENSE.txt')" />
     <Copy SourceFiles="$(NvidiaSdkRoot)\DLSS\LICENSE.txt" DestinationFiles="$(OeOutDir)NVIDIA-DLSS-LICENSE.txt" SkipUnchangedFiles="true"
           Condition="Exists('$(NvidiaSdkRoot)\DLSS\LICENSE.txt')" />
+    <ItemGroup Condition="Exists('$(StreamlineSdkRoot)\bin\x64\sl.interposer.dll')">
+      <StreamlineRuntime Include="$(StreamlineSdkRoot)\bin\x64\sl.interposer.dll;$(StreamlineSdkRoot)\bin\x64\sl.common.dll;$(StreamlineSdkRoot)\bin\x64\sl.dlss_g.dll;$(StreamlineSdkRoot)\bin\x64\nvngx_dlssg.dll;$(StreamlineSdkRoot)\bin\x64\sl.reflex.dll;$(StreamlineSdkRoot)\bin\x64\sl.pcl.dll;$(StreamlineSdkRoot)\bin\x64\reflex.license.txt" />
+    </ItemGroup>
+    <Copy SourceFiles="@(StreamlineRuntime)" DestinationFolder="$(OeOutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(StreamlineSdkRoot)\license.txt" DestinationFiles="$(OeOutDir)NVIDIA-Streamline-LICENSE.txt" SkipUnchangedFiles="true"
+          Condition="Exists('$(StreamlineSdkRoot)\license.txt')" />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

@@ -41,6 +41,7 @@ typedef void (*SpanFn)(void *r, int x, int y, long long u, int du, int n);
 #define LINE_NO_DEPTH     0x200000
 #define LINE_DRAWN        0x800000     /* automap: seen this frame */
 #define LINE_OCCLUDER     0x20000000   /* occluder pass: only mark columns */
+#define LINE_RTX_SCRIPT_DOOR 0x08000000u
 
 /* ---- ARM-exact integer helpers ---- */
 static inline int32_t rmul(int32_t a, int32_t b) /* MUL: low 32 bits */

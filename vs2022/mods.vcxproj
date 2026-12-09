@@ -11,7 +11,7 @@
 <NMakeBuildCommandLine>python "$(MSBuildProjectDirectory)\..\tools\build_mods.py" --configuration $(Configuration)</NMakeBuildCommandLine>
 <NMakeReBuildCommandLine>$(NMakeBuildCommandLine)</NMakeReBuildCommandLine>
 <NMakeCleanCommandLine>rem Module outputs are kept in build; no user game files are removed.</NMakeCleanCommandLine>
-<NMakeOutput>$(MSBuildProjectDirectory)\..\build\oecoop\vm\game.qvm</NMakeOutput>
+<NMakeOutput>$(MSBuildProjectDirectory)\..\build\oe\vm\game_coop_oe.qvm</NMakeOutput>
 </PropertyGroup>
 <ItemGroup>
 <ProjectReference Include="q3lcc.vcxproj"><Project>{FB5C8D01-03A0-5C5B-82CE-FAC840CF71F8}</Project></ProjectReference>

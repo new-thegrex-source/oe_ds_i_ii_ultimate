@@ -837,6 +837,12 @@ void Canvas_resume(Canvas *canvas)
 }
 
 /* 0x00019554 Go to another map: autosave first when leaving a travel-map level. */
+void Canvas_finishNamedMap(Canvas *canvas)
+{
+	if (canvas->state == CS_TRAVELMAP || canvas->state == CS_SAVING)
+		Canvas_setState(canvas, CS_LOADING);
+}
+
 void Canvas_loadMap(Canvas *canvas, int mapId, int force)
 {
 	int state;

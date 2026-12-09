@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "ds_local.h"
+#include "../cgame_common/oe_ds_maps.h"
 
 /* DS Render_beginLoadMap (0x02042364): name = table[mapId - 6000] (0x0206d84c), and the map's
  * string group (0x0206b6bc), the index of strings/<language>/map_<name>.bin among the groups */
@@ -13,9 +14,9 @@ static const struct {
 	const char	*name;
 	int			group;
 } dsMaps[DS_NUM_MAPS] = {
-	{ "map_m01", 7 }, { "map_m02", 8 }, { "map_m03", 9 }, { "map_lava", 6 }, { "map_bug", 3 },
-	{ "map_m04", 10 }, { "map_m05", 11 }, { "map_forge", 4 }, { "map_m06", 12 }, { "map_m07", 13 },
-	{ "map_m08", 14 }, { "map_hub", 5 }, { "map_menu", 15 }, { "map_test", 16 },
+#define DS_MAP_ENTRY(name, group) { name, group },
+	OE_DS_MAP_TABLE(DS_MAP_ENTRY)
+#undef DS_MAP_ENTRY
 };
 
 const char *DsMap_name(int mapId)

@@ -17,6 +17,7 @@ version.
 
 #include "client.h"
 #include "../oe/oe_local.h"
+#include "../tools/doomedit/ToolsAPI.h"
 #include <SDL.h>
 #include <SDL_loadso.h>
 #ifdef _WIN32
@@ -34,6 +35,74 @@ cvar_t	*cl_consoleKeys;
 cvar_t	*cl_screenScale;
 cvar_t	*cl_screenFilter;
 cvar_t	*con_scale;
+
+#if defined(_WIN64)
+static const char *CL_EditorSpriteModel(unsigned texel) {
+	return OE_DsSpriteModelOverride(texel);
+}
+#endif
+
+static void CL_Editor_f(void) {
+#if defined(_WIN64)
+	wchar_t path[32768];
+	DWORD length = GetModuleFileNameW(NULL, path, ARRAY_LEN(path));
+	wchar_t *filename;
+	HMODULE tools;
+	oeToolsEditor_t editor;
+	oeToolsHost_t host = {
+		OE_TOOLS_API_VERSION, GetActiveWindow(), FS_EditorListFiles, FS_FreeFileList,
+		FS_EditorReadFile, FS_FreeFile, Cvar_VariableString("fs_game"),
+		OE_EditorReadResource, CL_DsFile, CL_DsEditorImage, CL_EditorSpriteModel,
+		OE_EditorBuildNativeBSP, OE_EditorLevelStem
+	};
+	static qboolean running;
+
+	if (running)
+		return;
+	filename = length && length < ARRAY_LEN(path) ? wcsrchr(path, L'\\') : NULL;
+	if (!filename || ARRAY_LEN(path) - (filename + 1 - path) < ARRAY_LEN(OE_TOOLS_DLL)) {
+		Com_Printf("Could not locate the editor SDK beside the client.\n");
+		return;
+	}
+	memcpy(filename + 1, OE_TOOLS_DLL, sizeof(OE_TOOLS_DLL));
+	if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+		DWORD error = GetLastError();
+		if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+			Com_Printf("SDK not installed (Toolsx86_64.dll).\n");
+		else
+			Com_Printf("Could not access Toolsx86_64.dll (Windows error %lu).\n", error);
+		return;
+	}
+	tools = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+	if (!tools) {
+		Com_Printf("Could not load Toolsx86_64.dll (Windows error %lu).\n", GetLastError());
+		return;
+	}
+	editor = (oeToolsEditor_t)GetProcAddress(tools, "OE_OpenEditorV1");
+	if (!editor) {
+		Com_Printf("Incompatible editor SDK (OE_OpenEditorV1 missing).\n");
+	} else {
+		SDL_bool relativeMouse = SDL_GetRelativeMouseMode();
+		const char *previousHint = SDL_GetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS);
+		char *minimizeHint = previousHint ? SDL_strdup(previousHint) : NULL;
+		running = qtrue;
+		SDL_SetHintWithPriority(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0", SDL_HINT_OVERRIDE);
+		SDL_SetRelativeMouseMode(SDL_FALSE);
+		if (!editor(&host))
+			Com_Printf("Could not open the editor.\n");
+		SDL_SetRelativeMouseMode(relativeMouse);
+		if (minimizeHint)
+			SDL_SetHintWithPriority(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, minimizeHint, SDL_HINT_OVERRIDE);
+		else
+			SDL_ResetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS);
+		SDL_free(minimizeHint);
+		running = qfalse;
+	}
+	FreeLibrary(tools);
+#else
+	Com_Printf("SDK not installed (Toolsx86_64.dll requires Windows x64).\n");
+#endif
+}
 
 /*
 =======================================================================
@@ -171,6 +240,7 @@ void CL_InitRef( void ) {
 	ri.CIN_PlayCinematic = CL_NoCinPlay;
 	ri.CIN_RunCinematic = CL_NoCinRun;
 	ri.CL_WriteAVIVideoFrame = CL_NoAVIFrame;
+	ri.DsWorldTextureOverride = CL_DsWorldTextureOverride;
 
 	/* A third-party renderer is opt-in. If it fails to load, keep the game usable via GL. */
 #ifdef _WIN32
@@ -182,7 +252,11 @@ void CL_InitRef( void ) {
 			void *dll = SDL_LoadObject( path );
 			if ( dll ) {
 				GetRefAPI_fn getRefAPI = (GetRefAPI_fn)SDL_LoadFunction( dll, "GetRefAPI" );
-				if ( getRefAPI ) ret = getRefAPI( REF_API_VERSION, &ri );
+				if ( getRefAPI ) {
+					ret = getRefAPI( REF_API_VERSION, &ri );
+					/* v8 imports are the prefix of v9. */
+					if ( !ret ) ret = getRefAPI( 8, &ri );
+				}
 				if ( ret ) {
 					s_rendererDll = dll;
 					Com_Printf( "Loaded renderer module: %s\n", path );
@@ -336,6 +410,14 @@ void CL_Frame( int msec ) {
 	cls.realtime += msec;
 	CL_NetworkFrame( msec );
 
+	// Streamline needs to wrap the device and swap chain before frame generation can run.
+	if ( Cvar_VariableIntegerValue("r_dx12RTXActive") &&
+	     Cvar_VariableIntegerValue("r_dlssFrameGenSupported") < 0 &&
+	     Cvar_VariableIntegerValue("r_useDLSS") && Cvar_VariableIntegerValue("r_useDLSSFrameGen") ) {
+		Cvar_Set("r_dlssFrameGenSupported", "0");
+		Cbuf_ExecuteText(EXEC_INSERT, "vid_restart\n");
+	}
+
 	if ( Com_IsNetworkMod() ) {
 		/* A network connection can be alive without the original phone game. */
 		if ( cls.state >= CA_PRIMED )
@@ -413,7 +495,9 @@ void CL_Init( void ) {
 	Cvar_Get( "r_allowResize", "1", CVAR_ARCHIVE );
 	Cvar_Get( "r_swapInterval", "0", CVAR_ARCHIVE );	// a vsync wait must not delay the game's timer
 	Cvar_Get( "r_fullscreen", "1", CVAR_ARCHIVE | CVAR_LATCH );
-	Cvar_Get( "r_renderer", "opengl", CVAR_ARCHIVE | CVAR_LATCH );
+	Cvar_Get( "r_renderer",
+		!Q_stricmp(Cvar_VariableString("r_rendererDefault"), "renderer_dx12_RTX") ?
+			"renderer_dx12_RTX" : "opengl", CVAR_ARCHIVE | CVAR_LATCH );
 	Cvar_Get( "r_dx12RTXActive", "0", CVAR_ROM );
 	Cvar_Get( "r_oeRTXrenderer", "0", CVAR_ARCHIVE );
 	{
@@ -430,6 +514,7 @@ void CL_Init( void ) {
 	}
 
 	Cmd_AddCommand( "vid_restart", CL_Vid_Restart_f );
+	Cmd_AddCommand( "editor", CL_Editor_f );
 	Cmd_AddCommand( "clientinfo", CL_Clientinfo_f );
 	CL_NetworkInit();
 	CL_HwInit();	// before the renderer: it sets renderer limits
@@ -466,6 +551,7 @@ void CL_Shutdown( void ) {
 	CL_ShutdownRef();
 
 	Cmd_RemoveCommand( "vid_restart" );
+	Cmd_RemoveCommand( "editor" );
 	Cmd_RemoveCommand( "clientinfo" );
 
 	Cvar_Set( "cl_running", "0" );

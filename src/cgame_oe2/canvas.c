@@ -446,6 +446,12 @@ void Canvas_loadMap(Canvas *canvas, int mapId)
 }
 
 /* 0x00026d00 Change level: save first when leaving an overworld level. */
+void Canvas_finishNamedMap(Canvas *canvas)
+{
+	if (canvas->state == ST_TRAVELMAP || canvas->state == ST_SAVING)
+		Canvas_setState(canvas, ST_LOADING);
+}
+
 void Canvas_loadMapEx(Canvas *canvas, int mapId, int force)
 {
 	Applet *app = g_app;
@@ -453,9 +459,12 @@ void Canvas_loadMapEx(Canvas *canvas, int mapId, int force)
 	Applet_resetCounters(app, 0);
 	canvas->prevMapId = canvas->mapId;
 	canvas->mapId = mapId;
+	canvas->pendingDlcNotice = 0;
+	canvas->dlc01NextText = canvas->dlc01TextCount = canvas->dlc01ArrivalChecked = 0;
 	Sound_requestStopAll(app->sndSys);
 
-	if (force == 0 && app->game->loadType == 0 && IS_TRAVEL_MAP(canvas->prevMapId)) {
+	if (force == 0 && app->game->loadType == 0 &&
+	    (IS_TRAVEL_MAP(canvas->prevMapId) || canvas->prevMapId >= OE2_DLC_FIRST_MAP)) {
 		/* "Saving Game": the saving state continues to the travel map */
 		loadScratchText(canvas, 3, 0x11e);
 		canvas->saveType = SAVE_PLAYER | SAVE_WORLD | SAVE_THEN_TRAVEL;
@@ -481,6 +490,7 @@ int Canvas_doLoadMap(Canvas *canvas)
 	if (!Render_beginLoadMapData(app->render))
 		return 0;
 
+	Dlc01_PrepareWorld(app->render);
 	Game_spawnEntities(app->game);
 	canvas->hud->numMessages = 0;
 	String_setLength(&canvas->hud->forcedMsg, 0);
@@ -504,6 +514,23 @@ int Canvas_doLoadMap(Canvas *canvas)
 		Game_saveLevelSnapshot(app->game);
 	}
 	app->player->tempWeapon = 0;
+
+	if (canvas->prevMapId == 1 && canvas->mapId == 2) {
+		Render *render = app->render;
+		int entry = Render_findTileEvent(render, 0);
+		if (entry >= 0) {
+			uint32_t event = render->tileEvents[entry];
+			int first = (event & 0xfffffu) >> 9;
+			int count = (event >> 20) & 0x7f;
+			for (int i = first; i < first + count && i < render->numByteCodes; ++i) {
+				int32_t *command = &render->byteCodes[i * 3];
+				if (command[0] == OE2_OP_DLC_NOTICE && (command[2] & 0x200)) {
+					canvas->pendingDlcNotice = i + 1;
+					break;
+				}
+			}
+		}
+	}
 
 	/* level start scripts */
 	Game_executeTile(app->game, 0, 0, EV_SPECIAL, 1);
@@ -1110,6 +1137,17 @@ void Canvas_run(Canvas *canvas)
 		break;
 
 	case ST_PLAYING:
+		if (canvas->pendingDlcNotice && !Game_isCinematicActive(app->game)) {
+			int32_t *command = &app->render->byteCodes[(canvas->pendingDlcNotice - 1) * 3];
+			uint32_t text = (uint32_t)command[1];
+			canvas->pendingDlcNotice = 0;
+			command[2] = 0; /* Stored by the normal per-level one-shot save mechanism. */
+			Canvas_showDialogText(canvas, NULL, canvas->mapStringGroup, text >> 16, 5, 1, 0);
+			canvas->dialogDlcBanner = (text & 0xffff) + 1;
+			break;
+		}
+		if (Dlc01_PlayingFrame()) break;
+		/* fall through */
 	case ST_BENCHMARK:
 		Canvas_updatePlaying(canvas);
 		break;
@@ -1207,7 +1245,8 @@ void Canvas_run(Canvas *canvas)
 		else if (type & SAVE_THEN_EXIT)
 			Applet_shutdown(app);
 		else if (type & SAVE_THEN_TRAVEL)
-			Canvas_setState(canvas, IS_TRAVEL_MAP(canvas->mapId) ? ST_TRAVELMAP : ST_LOADING);
+			Canvas_setState(canvas, IS_TRAVEL_MAP(canvas->mapId) && canvas->prevMapId < OE2_DLC_FIRST_MAP ?
+			                ST_TRAVELMAP : ST_LOADING);
 		else if (type & SAVE_THEN_MENU)
 			MenuSystem_setMenu(canvas->menuSystem, 1);
 		else if (type & SAVE_THEN_MENU16)

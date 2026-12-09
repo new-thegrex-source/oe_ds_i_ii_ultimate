@@ -57,6 +57,7 @@
     <ClCompile Include="..\src\oe\oe_res.c"><Filter>oe</Filter></ClCompile>
     <ClCompile Include="..\src\oe\oe_files.c"><Filter>oe</Filter></ClCompile>
     <ClCompile Include="..\src\oe\oe_host.c"><Filter>oe</Filter></ClCompile>
+    <ClCompile Include="..\src\oe\oe_mapimport.c"><Filter>oe</Filter></ClCompile>
     <ClCompile Include="..\src\oe\oe_pmd.c"><Filter>oe</Filter></ClCompile>
     <ClCompile Include="..\src\oe\oe_qcelp.c"><Filter>oe</Filter></ClCompile>
     <ClCompile Include="..\src\sys\con_passive.c"><Filter>sys</Filter></ClCompile>

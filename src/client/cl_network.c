@@ -469,7 +469,7 @@ static void CL_Connect_f(void) {
 	int argc, family = NA_UNSPEC, result;
 
 	if (!Com_IsNetworkMod()) {
-		Com_Printf("connect is available in oecoop, oe2coop, or oemp (set fs_game first).\n");
+		Com_Printf("For co-op, start oe, oe2 or oeds with +set oe_coop 1. Competitive play uses oemp.\n");
 		return;
 	}
 	argc = Cmd_Argc();

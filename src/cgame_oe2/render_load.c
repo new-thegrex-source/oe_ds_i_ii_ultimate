@@ -759,7 +759,7 @@ int Render_beginLoadMap(Render *r, int mapIdx)
 	int16_t group;
 
 	setMemStat(r, MEM_MAP, App_getFreeMemory(app));
-	group = (int16_t)(mapIdx + 3);
+	group = (int16_t)(mapIdx + (mapIdx >= OE2_DLC_FIRST_MAP ? OE2_DLC_STRING_OFFSET : 3));
 	app->canvas->mapStringGroup = group;
 	if (!Text_loadStringGroup(app->canvas, group))
 		return 0;
@@ -769,6 +769,9 @@ int Render_beginLoadMap(Render *r, int mapIdx)
 		return 0;
 	r->mapIdx = mapIdx;
 	r->f19f6c = 0;
+	/* Named maps can replace the bytes in an existing BAR slot. */
+	InputStream_close(&r->mapFile);
+	Brew_forgetResource((int16_t)(mapIdx + RES_MAP_BASE));
 	if (!Resource_open(&r->mapFile, (int16_t)(mapIdx + RES_MAP_BASE), 1))
 		return 0;
 	Resource_bufferFill(buf, &r->mapFile);
@@ -906,7 +909,7 @@ int Render_beginLoadMapData(Render *r)
 	setMemStat(r, MEM_LINES, App_getFreeMemory(app));
 	Resource_bufferEnsure(buf, stream, 2);
 	r->numLines = Resource_shiftShort(buf);
-	if (r->numLines > 750)
+	if (r->numLines > (int)(sizeof(r->lines) / sizeof(r->lines[0])))
 		return 0;
 	r->numMapTextures = 0;
 	for (i = 0; i < r->numLines; i++) {
@@ -1033,6 +1036,15 @@ int Render_beginLoadMapData(Render *r)
 			Render_registerTile(r, tile);
 		}
 	}
+	#ifdef OE2_DLC01
+	/* The integrated quest can exchange the three rat variants for three orcs. */
+	if (r->mapIdx == OE2_DLC01_TUNNELS)
+		for (int type = 17; type <= 19; ++type) {
+			Render_registerTile(r, type);
+			registerSpriteExtras(r, type);
+		}
+	#endif
+	Dlc01_RegisterDragon(r);
 	/* media that can appear on any map (effects, drops, gibs, ...) */
 	Render_registerTile(r, 0x17);
 	Render_registerTile(r, 0xff);

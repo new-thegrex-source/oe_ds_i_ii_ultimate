@@ -93,6 +93,7 @@ enum {
 	EV_CLEARENTITYFLAG = 0x71,
 	EV_SETENTITYPARAMBIT = 0x72,
 	EV_SETNODEATH = 0x73,
+	EV_REQUIRE_LEVEL_CLEAR = 0x74, /* lo16: show map text and abort if monsters remain */
 };
 
 /* Entity.info bits touched here */
@@ -871,6 +872,24 @@ int ScriptThread_executeExtCommand(ScriptThread *thread, ScriptFrame *frame, int
 	case EV_SETNODEATH:
 		app->player->noDeathFlag = (arg > 0);
 		break;
+
+	case EV_REQUIRE_LEVEL_CLEAR: {
+		int counts[2];
+		Game_countMonsters(NULL, counts);
+		if (counts[0] != counts[1]) {
+			Canvas_showDialogText(canvas, NULL, canvas->mapStringGroup, lo16, 5, 1, 0);
+			return SCRIPT_ABORT;
+		}
+		break;
+	}
+
+	case OE2_OP_DLC_NOTICE:
+		/* Canvas shows this announcement when the level's startup scripts and dialogs finish. */
+		return SCRIPT_NOT_RUN;
+#ifdef OE2_DLC01
+	case OE2_DLC01_ACTION:
+		return Dlc01_RunAction(thread, arg);
+#endif
 
 	default:
 		break;

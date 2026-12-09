@@ -168,6 +168,8 @@ Level readDoom(const Bytes& bytes) {
     return level;
 }
 
+#include "../src/cgame_oe/brew_dynamic_lines.h"
+
 Level readBrewMap(const Bytes& bytes, bool sequel) {
     const std::string game=sequel ? "oe2" : "oe";
     const size_t header=sequel ? 25 : 39, spawn=sequel ? 17 : 31;
@@ -181,6 +183,7 @@ Level readBrewMap(const Bytes& bytes, bool sequel) {
     const double floor=bytes[spawn+5];
     double ceiling=bytes[spawn+6]>floor ? bytes[spawn+6] : floor+64;
     std::vector<bool> scriptDoors(count, false);
+    size_t oe1Flats = 0;
     if (sequel) {
         // Include upper wall slices even when a level starts under a low ceiling.
         size_t pos = cursor + count * stride;
@@ -200,6 +203,29 @@ Level readBrewMap(const Bytes& bytes, bool sequel) {
                 if (line < count) scriptDoors[line] = true;
             }
         }
+    } else {
+        size_t pos = cursor + count * stride;
+        need(pos + 4 <= bytes.size(), "Missing OE1 sprite counts");
+        pos += 4 + 5 * u16(bytes,pos) + 7 * u16(bytes,pos+2);
+        need(pos + 2 <= bytes.size(), "Missing OE1 tile events");
+        pos += 2 + 4 * u16(bytes,pos);
+        need(pos + 2 <= bytes.size(), "Missing OE1 script table");
+        const size_t ops = u16(bytes,pos);
+        pos += 2;
+        need(ops <= (bytes.size()-pos)/9, "Truncated OE1 script table");
+        for (size_t i=0; i<ops; ++i, pos+=9) {
+            const auto line = u32(bytes,pos+1);
+            if (line < count && OE1_IsDoorOpcode(bytes[pos])) scriptDoors[line] = true;
+        }
+        need(pos + 2 <= bytes.size(), "Missing OE1 map strings");
+        const unsigned strings = u16(bytes,pos);
+        pos += 2;
+        for (unsigned i=0; i<strings; ++i) {
+            need(pos + 2 <= bytes.size(), "Truncated OE1 map string");
+            pos += 2 + u16(bytes,pos);
+        }
+        need(pos <= bytes.size() && bytes.size()-pos >= 256+2048, "Missing OE1 flat grid");
+        oe1Flats = pos + 256;
     }
     double minX=2048,minY=0,maxX=0,maxY=-2048;
     Level level;
@@ -212,6 +238,8 @@ Level readBrewMap(const Bytes& bytes, bool sequel) {
         minX=std::min({minX,x1,x2}); minY=std::min({minY,y1,y2});
         maxX=std::max({maxX,x1,x2}); maxY=std::max({maxY,y1,y2});
         if (sequel && ((flags & (8u | 0x40000u | 0x20000000u)) || scriptDoors[i])) continue;
+        if (!sequel && ((flags & (2u | 0x40000u | 0x20000000u)) ||
+                       OE1_IsDynamicLine(flags) || scriptDoors[i])) continue;
         const double wallBottom=(flags&0xC0010000u) && !(flags&0x10000u) ? std::max(floor,64.0) : floor;
         const double wallTop=(flags&0xC0010000u) ? ceiling : std::min(ceiling,64.0);
         if (wallTop<=wallBottom) continue;
@@ -229,26 +257,21 @@ Level readBrewMap(const Bytes& bytes, bool sequel) {
         level.quad(texture(game,bytes[cursor+4]),
             {x2,y2,wallBottom,v,h},{x1,y1,wallBottom,u,h},{x1,y1,wallTop,u,0},{x2,y2,wallTop,v,0});
     }
-    if (sequel) {
-        need(bytes.size() >= cursor + 2560, "Missing OE2 flat grid");
+    {
+        if (sequel) need(bytes.size() >= cursor + 2560, "Missing OE2 flat grid");
+        const size_t flats = sequel ? bytes.size()-2048 : oe1Flats;
         for (unsigned i=0; i<1024; ++i) {
             const double x=(i%32)*64, y=-double(i/32)*64;
             if (x+64<=minX || x>=maxX || y<=minY || y-64>=maxY) continue;
             for (unsigned pass=0; pass<2; ++pass) {
-                const auto id=bytes[bytes.size()-2048+pass*1024+i];
-                const auto mat="textures/oe2/flat_"+std::to_string(id);
+                const auto id=bytes[flats+pass*1024+i];
+                const auto mat="textures/"+game+"/flat_"+std::to_string(id);
                 const double z=pass ? ceiling : floor;
                 Vertex a{x,y,z,0,0}, b{x+64,y,z,1,0}, c{x+64,y-64,z,1,1}, d{x,y-64,z,0,1};
                 if (pass) level.quad(mat,a,b,c,d);
                 else level.quad(mat,a,d,c,b);
             }
         }
-    } else if (maxX>minX && maxY>minY) {
-        const double u=(maxX-minX)/64,v=(maxY-minY)/64;
-        level.quad("textures/"+game+"/flat_floor",
-            {minX,minY,floor,0,0},{maxX,minY,floor,u,0},{maxX,maxY,floor,u,v},{minX,maxY,floor,0,v});
-        level.quad("textures/"+game+"/flat_ceiling",
-            {minX,minY,ceiling,0,0},{minX,maxY,ceiling,0,v},{maxX,maxY,ceiling,u,v},{maxX,minY,ceiling,u,0});
     }
     if (sequel && cursor+4<=bytes.size()) {
         const size_t standing=u16(bytes,cursor), placed=u16(bytes,cursor+2);
@@ -278,7 +301,8 @@ Level readBrewMap(const Bytes& bytes, bool sequel) {
     }
     const unsigned tile=u16(bytes,spawn);
     if (tile<1024)
-        level.starts.push_back({(tile%32)*64.0+32, -double(tile/32)*64.0-32, floor, bytes[spawn+2]*360.0/256});
+        level.starts.push_back({(tile%32)*64.0+32, -double(tile/32)*64.0-32,
+            floor + (sequel ? 0 : 32), bytes[spawn+2]*360.0/256});
     return level;
 }
 

@@ -425,7 +425,9 @@ void Game_loadMapEntities(Game *game)
 		y = spr->y;
 		/* Wall-mounted sprites sit on the wall line; move the link point into the tile. */
 		side = (info & 0x7fffff) >> 19;
-		if (side != 0xc && side != 3 && side != 0) {
+		/* DS Game_loadMapEntities: oriented free-standing sprites (portals and ghosts)
+		 * use their anchor tile even though their art has a facing. */
+		if (!(spr->dsInfoHigh & 0x10000000u) && side != 0xc && side != 3 && side != 0) {
 			if (info & 0x200000)
 				x -= 0x40;
 			else if (info & 0x100000)

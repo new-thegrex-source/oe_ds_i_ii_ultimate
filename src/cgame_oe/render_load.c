@@ -16,6 +16,7 @@
 
 #include "render_local.h"
 #include "oe_hw.h"
+#include "brew_dynamic_lines.h"
 
 #define RES_SINTABLE   5002
 #define RES_PALETTES   5005
@@ -623,6 +624,9 @@ int Render_beginLoadMap(Render *render, short mapId)
 		return 0;
 	render->mapId = mapId;
 	render->mapPos = 0;
+	/* Named maps can replace the bytes in an existing BAR slot. */
+	InputStream_close(&render->mapStream);
+	Brew_forgetResource(mapId & 0xffff);
 	if (!Resource_open(&render->mapStream, mapId, 1)) {
 		err = ERR_NORES;
 	} else {
@@ -1023,6 +1027,8 @@ int Render_beginLoadMapData(Render *render)
 			cmd->op = mapByte(render, buf);
 			cmd->arg1 = Resource_shiftInt((void *)buf, pos);
 			cmd->arg2 = Resource_shiftInt((void *)buf, pos);
+			if (OE1_IsDoorOpcode(cmd->op) && (unsigned)cmd->arg1 < (unsigned)render->numLines)
+				render->lines[cmd->arg1].flags |= LINE_RTX_SCRIPT_DOOR;
 			if (cmd->op == 0x22) /* change tile sprite */
 				Render_registerTile(render, cmd->arg1 >> 13);
 		}

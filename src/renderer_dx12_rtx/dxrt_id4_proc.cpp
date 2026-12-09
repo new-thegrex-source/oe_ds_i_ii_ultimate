@@ -1,12 +1,14 @@
 #include "d3d12/d3d12_local.h"
 #include "dxrt_id4_proc.h"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <sstream>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -17,6 +19,7 @@ const int kMaxProcSurfaces = 262144;
 const int kMaxProcVerts = 4 * 1024 * 1024;
 const int kMaxProcIndexes = 12 * 1024 * 1024;
 static std::unordered_map<std::string, std::string> s_id4DiffuseMaps, s_id4NormalMaps, s_id4HeightMaps;
+static std::unordered_set<std::string> s_id4CutoutMaterials;
 using Id4MaterialMaps = std::array<std::string, 4>;
 using Id4MaterialTile = std::array<float, 4>;
 static std::unordered_map<std::string, Id4MaterialMaps> s_id4MaterialMaps;
@@ -268,6 +271,7 @@ static void IndexId4MaterialScript(const char* qpath) {
 						s_id4MaterialMaps[name][channel] = tokens[j + 1];
 			if (tokens[j] == "heightmap") s_id4HeightMaps[name] = tokens[j + 1];
 			if (tokens[j] == "bumpmap") s_id4NormalMaps[name] = tokens[j + 1];
+			if (tokens[j] == "alphaTest") s_id4CutoutMaterials.insert(name);
 			if (tokens[j] == "diffusemap" && diffuseMap.empty()) diffuseMap = tokens[j + 1];
 			else if (tokens[j] == "map" && ordinaryMap.empty()) ordinaryMap = tokens[j + 1];
 		}
@@ -300,6 +304,27 @@ static std::string ResolveId4DiffuseMap(const std::string& materialName) {
 	return found == s_id4DiffuseMaps.end() ? materialName : found->second;
 }
 
+static bool ResolveDsWorldTexture(const std::string& material, const std::string& diffuse, refDsTexture_t& texture) {
+	constexpr char prefix[] = "textures/oeds/tile_";
+	if (!ri.DsWorldTextureOverride || _strnicmp(material.c_str(), prefix, sizeof(prefix) - 1) ||
+	    (diffuse != material && diffuse != material + ".tga")) return false;
+	const char* id = material.c_str() + sizeof(prefix) - 1;
+	if (*id < '0' || *id > '9') return false;
+	char* end = nullptr;
+	const long tile = std::strtol(id, &end, 10);
+	return !*end && tile <= 4095 && ri.DsWorldTextureOverride(static_cast<int>(tile), &texture);
+}
+
+static std::string DsMaterialMap(const refDsTexture_t* texture, const char* suffix, const std::string& fallback) {
+	if (!texture) return fallback;
+	std::string path(texture->path);
+	const size_t extension = path.find_last_of('.');
+	if (extension != std::string::npos) path.resize(extension);
+	path += suffix;
+	path += ".png";
+	return (ri.FS_ReadFile)(path.c_str(), nullptr) > 0 ? path : fallback;
+}
+
 } // namespace
 
 bool DXRT_ParseIdTech4Proc(const char* data, size_t length, dxrtId4World_t* world, std::string* error) {
@@ -315,7 +340,10 @@ struct Id4Light {
 	float origin[3], color[3], radius;
 };
 std::vector<Id4Light> id4Lights;
+std::vector<std::string> id4SpawnTokens;
+size_t id4SpawnCursor;
 bool id4WorldLoaded;
+bool id4WorldSpriteDepth;
 
 bool ParseLightVector(const std::string& value, float out[3]) {
 	float parsed[3];
@@ -327,9 +355,9 @@ bool ParseLightVector(const std::string& value, float out[3]) {
 	return true;
 }
 
-void ReadId4Lights(const char* data, size_t size) {
+std::string ReadId4MapEntities(const char* data, size_t size) {
 	ProcLexer lexer(data, size);
-	std::string key, value, classname;
+	std::string key, value, classname, origin, angle, nativeMap, templateName, spriteTemplate;
 	int depth = 0;
 	Id4Light light = {};
 	bool hasOrigin = false;
@@ -338,22 +366,37 @@ void ReadId4Lights(const char* data, size_t size) {
 			if (++depth == 1) {
 				light = {{0, 0, 0}, {1, 1, 1}, 300};
 				classname.clear();
+				origin.clear();
+				angle.clear();
+				nativeMap.clear();
 				hasOrigin = false;
 			}
 			continue;
 		}
 		if (key == "}") {
-			if (depth == 0) return;
-			if (--depth == 0 && classname == "light" && hasOrigin && light.radius > 0.0f) {
+			if (depth == 0) break;
+			if (--depth != 0) continue;
+			if (classname == "worldspawn" && !nativeMap.empty()) templateName = nativeMap;
+			else if (classname == "oe_sprite" && spriteTemplate.empty()) spriteTemplate = nativeMap;
+			if (classname == "light" && hasOrigin && light.radius > 0.0f && id4Lights.size() < 1024) {
 				id4Lights.push_back(light);
-				if (id4Lights.size() == 1024) return;
+			} else if (hasOrigin && classname.find("info_player") == 0) {
+				const std::string tokens[] = {
+					"{", "classname", classname, "origin", origin, "angle", angle.empty() ? "0" : angle, "}"
+				};
+				id4SpawnTokens.insert(id4SpawnTokens.end(), std::begin(tokens), std::end(tokens));
 			}
 			continue;
 		}
 		if (depth != 1) continue;
-		if (!lexer.Next(value)) return;
+		if (!lexer.Next(value)) break;
 		if (key == "classname") classname = value;
-		else if (key == "origin") hasOrigin = ParseLightVector(value, light.origin);
+		else if (key == "oe_native_map") nativeMap = value;
+		else if (key == "origin") {
+			origin = value;
+			hasOrigin = ParseLightVector(value, light.origin);
+		}
+		else if (key == "angle") angle = value;
 		else if (key == "_color") ParseLightVector(value, light.color);
 		else if (key == "light_radius") {
 			float radius[3];
@@ -365,12 +408,20 @@ void ReadId4Lights(const char* data, size_t size) {
 				light.radius = radius;
 		}
 	}
+	return templateName.empty() ? spriteTemplate : templateName;
 }
 }
+
+#include "dxrt_kvant_grass.inc"
 
 static std::vector<DxrtWallSpan> oe2Walls;
 static std::vector<DxrtWallSpan> lowWalls;
 static dxrMesh_t* lowWorld = nullptr; // owned by dxrMeshList
+static dxrMesh_t* cutoutWorld = nullptr;
+static dxrMesh_t* lowCutoutWorld = nullptr;
+dxrMesh_t* DXRT_ActiveWorldCutouts() {
+	return lowWorld && (tr.dxr_refdef.rdflags & RDF_OE2_LOW_CEILING) ? lowCutoutWorld : cutoutWorld;
+}
 dxrMesh_t* DXRT_ActiveWorldMesh() {
 	if (lowWorld && (tr.dxr_refdef.rdflags & RDF_OE2_LOW_CEILING)) return lowWorld;
 	return dxrMeshList.empty() ? nullptr : dxrMeshList.front();
@@ -383,8 +434,19 @@ void DXRT_ClearIdTech4Lighting() {
     oe2Walls.clear();
     lowWalls.clear();
     lowWorld = nullptr;
+	cutoutWorld = lowCutoutWorld = nullptr;
+    grassBatches.clear();
 	id4WorldLoaded = false;
+	id4WorldSpriteDepth = false;
 	id4Lights.clear();
+	id4SpawnTokens.clear();
+	id4SpawnCursor = 0;
+}
+
+bool DXRT_IdTech4EntityToken(char* token, int size) {
+	if (!token || size <= 0 || id4SpawnCursor >= id4SpawnTokens.size()) return false;
+	snprintf(token, size, "%s", id4SpawnTokens[id4SpawnCursor++].c_str());
+	return true;
 }
 
 bool DXRT_IdTech4LightingActive() {
@@ -392,8 +454,13 @@ bool DXRT_IdTech4LightingActive() {
 		ri.Cvar_Get("r_id4RayLighting", "1", CVAR_ARCHIVE)->integer != 0;
 }
 
+bool DXRT_WorldSpriteDepth() {
+	return id4WorldSpriteDepth && DXRT_IdTech4LightingActive();
+}
+
 void DXRT_SubmitIdTech4Lights() {
-	if (!DXRT_IdTech4LightingActive() || (tr.dxr_refdef.rdflags & RDF_OE2_LIVE_LIGHTS)) return;
+	if (!DXRT_IdTech4LightingActive() ||
+	    (tr.dxr_refdef.rdflags & (RDF_OE2_LIVE_LIGHTS | RDF_OEDS_RTX_LIGHTS))) return;
 	for (const auto& light : id4Lights)
 		GL_RegisterWorldLight(nullptr, light.origin[0], light.origin[1], light.origin[2],
 			light.radius, 0, light.color[0], light.color[1], light.color[2], LD_INFINITE);
@@ -423,18 +490,27 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 		ri.Printf(PRINT_WARNING, "DXRT: failed to parse id Tech 4 render world '%s': %s\n", actualName.c_str(), error.c_str());
 		return;
 	}
+	const std::string mapPath = actualName.substr(0, actualName.find_last_of('.')) + ".map";
+	std::string templateName;
+	void* map = nullptr;
+	const int mapSize = FS_ReadFile(mapPath.c_str(), &map);
+	if (mapSize > 0 && map) templateName = ReadId4MapEntities(static_cast<const char*>(map), mapSize);
+	if (map) FS_FreeFile(map);
 
 	/* id Tech 4 .proc surfaces are indexed meshes. DXR's current world BLAS
 	 * consumes a triangle stream, so expand indexes here while keeping each
 	 * original material name available for the material-system phase. */
 	dxrMesh_t* mesh = new dxrMesh_t();
+	std::vector<dxrVertex_t> cutoutVertices;
 	mesh->alphaSurface = qfalse;
 	mesh->startSceneVertex = (int)sceneVertexes.size();
 	mesh->numSceneVertexes = 0;
-	int numBumpSurfaces = 0, numHeightSurfaces = 0;
+	int numBumpSurfaces = 0, numHeightSurfaces = 0, numDsHdSurfaces = 0;
 	std::map<Id4MaterialMaps, Id4MaterialTile> materialTiles;
 	int numPbrSurfaces = 0;
 	const bool brew2 = actualName.find("maps/oe2_")==0;
+	const bool oe2Ceiling = brew2 || templateName.rfind("oe2_",0)==0;
+	GrassBuilder grass;
     bool hasUpperTier = false;
     int numSurfaces = 0;
 	int numTriangles = 0;
@@ -444,9 +520,11 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 			const dxrtId4Surface_t& surface = model.surfaces[s];
 			float tile[4] = { -1.0f, 0.0f, 0.0f, 0.0f };
 			const std::string diffuseMap = ResolveId4DiffuseMap(surface.material);
+			const bool cutout = s_id4CutoutMaterials.count(surface.material) != 0;
             const char* textureName = diffuseMap.c_str() + (diffuseMap.find_last_of('/') + 1);
             const char floorPrefix[] = "Textures/FTEXELS_HD/";
             const bool floorTexture = !_strnicmp(diffuseMap.c_str(), floorPrefix, sizeof(floorPrefix) - 1);
+			const auto grassCoverage = brew2 && floorTexture ? GetGrassCoverage(textureName) : GrassCoverage::None;
             const bool wood = !Q_stricmp(textureName, "WALL0.png") || !Q_stricmp(textureName, "WALL4.png") ||
                 !Q_stricmp(textureName, "WALL5.png") || !Q_stricmp(textureName, "WALL7.png") ||
                 !Q_stricmp(textureName, "WALL8.png");
@@ -454,34 +532,59 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
             const bool masonry = !Q_stricmp(textureName, "WALL1.png") || !Q_stricmp(textureName, "WALL2.png") ||
                 !Q_stricmp(textureName, "WALL14.png") || !Q_stricmp(textureName, "WALL21.png") ||
                 !Q_stricmp(textureName, "WALL22.png");
-			/* Multiple BREW tile IDs can point at the same 2K override. */
-			DXRT_RegisterWorldTexture(diffuseMap.c_str(), diffuseMap.c_str());
-			GL_FindMegaTile(diffuseMap.c_str(), tile[0], tile[1], tile[2], tile[3]);
+			refDsTexture_t dsTexture{};
+			const refDsTexture_t* ds = ResolveDsWorldTexture(surface.material, diffuseMap, dsTexture)
+				? &dsTexture : nullptr;
+			if (ds) {
+				const std::string key = std::string("*dsWorld/") + ds->path;
+				DXRT_RegisterWorldTexture(key.c_str(), ds->path, ds);
+				GL_FindMegaTile(key.c_str(), tile[0], tile[1], tile[2], tile[3]);
+				if (tile[0] >= 0 && tile[2] > 0) ++numDsHdSurfaces;
+				else ds = nullptr;
+			}
+			if (!ds) {
+				DXRT_RegisterWorldTexture(diffuseMap.c_str(), diffuseMap.c_str());
+				GL_FindMegaTile(diffuseMap.c_str(), tile[0], tile[1], tile[2], tile[3]);
+			}
 			float heightTile[4] = {-1, -1, 0, 0};
-            const auto height = s_id4HeightMaps.find(surface.material);
-            if (height != s_id4HeightMaps.end() && (ri.FS_ReadFile)(height->second.c_str(), nullptr)>0) {
-                DXRT_RegisterWorldTexture(height->second.c_str(), height->second.c_str());
-                GL_FindMegaTile(height->second.c_str(),heightTile[0],heightTile[1],heightTile[2],heightTile[3]);
-            }
+			const auto height = s_id4HeightMaps.find(surface.material);
+			const std::string heightImage = DsMaterialMap(ds, "_height",
+				height == s_id4HeightMaps.end() ? "" : height->second);
+			if (!heightImage.empty() && (ri.FS_ReadFile)(heightImage.c_str(), nullptr) > 0) {
+				const bool padding = ds && heightImage != (height == s_id4HeightMaps.end() ? "" : height->second);
+				const std::string key = padding ? "*dsWorld/" + heightImage : heightImage;
+				DXRT_RegisterWorldTexture(key.c_str(), heightImage.c_str(), padding ? ds : nullptr);
+				GL_FindMegaTile(key.c_str(), heightTile[0], heightTile[1], heightTile[2], heightTile[3]);
+			}
             const bool hasHeight = heightTile[0]>=0 && heightTile[2]>0 && heightTile[3]>0;
             if (hasHeight) ++numHeightSurfaces;
             float bumpTile[4] = {-1, -1, 0, 0};
-            const auto bump = s_id4NormalMaps.find(surface.material);
-            if (bump != s_id4NormalMaps.end() && (ri.FS_ReadFile)(bump->second.c_str(), nullptr)>0) {
-                DXRT_RegisterWorldTexture(bump->second.c_str(), bump->second.c_str());
-                GL_FindMegaTile(bump->second.c_str(), bumpTile[0], bumpTile[1], bumpTile[2], bumpTile[3]);
-            }
+			const auto bump = s_id4NormalMaps.find(surface.material);
+			const std::string bumpImage = DsMaterialMap(ds, "_norm",
+				bump == s_id4NormalMaps.end() ? "" : bump->second);
+			if (!bumpImage.empty() && (ri.FS_ReadFile)(bumpImage.c_str(), nullptr) > 0) {
+				const bool padding = ds && bumpImage != (bump == s_id4NormalMaps.end() ? "" : bump->second);
+				const std::string key = padding ? "*dsWorld/" + bumpImage : bumpImage;
+				DXRT_RegisterWorldTexture(key.c_str(), bumpImage.c_str(), padding ? ds : nullptr, padding);
+				GL_FindMegaTile(key.c_str(), bumpTile[0], bumpTile[1], bumpTile[2], bumpTile[3]);
+			}
             const bool hasTile = tile[0] >= 0.0f && tile[1] >= 0.0f && tile[2] > 0.0f && tile[3] > 0.0f;
 			if (bumpTile[0]>=0 && bumpTile[2]>0) ++numBumpSurfaces;
 			Id4MaterialTile materialTile{};
 			const auto maps = s_id4MaterialMaps.find(surface.material);
-			if (maps != s_id4MaterialMaps.end()) {
-				const auto& images = maps->second;
+			Id4MaterialMaps dsImages{};
+			constexpr const char* dsSuffixes[] = {"_roughness", "_metallic", "_specular", "_ao"};
+			for (unsigned i = 0; i < dsImages.size(); ++i)
+				dsImages[i] = DsMaterialMap(ds, dsSuffixes[i], "");
+			const bool dsChannels = std::all_of(dsImages.begin(), dsImages.end(),
+				[](const std::string& path) { return !path.empty(); });
+			if (dsChannels || maps != s_id4MaterialMaps.end()) {
+				const auto& images = dsChannels ? dsImages : maps->second;
 				auto [cached, inserted] = materialTiles.try_emplace(images, Id4MaterialTile{});
 				if (inserted) {
 					const std::string key = "*id4Material" + std::to_string(materialTiles.size());
 					const char* paths[4] = {images[0].c_str(), images[1].c_str(), images[2].c_str(), images[3].c_str()};
-					if (!DXRT_RegisterWorldMaterialMaps(key.c_str(), paths, cached->second.data())) {
+					if (!DXRT_RegisterWorldMaterialMaps(key.c_str(), paths, cached->second.data(), dsChannels ? ds : nullptr)) {
 						cached->second = {};
 						ri.Printf(PRINT_WARNING, "DXRT: material maps unavailable for '%s'\n", surface.material.c_str());
 					}
@@ -491,11 +594,14 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 			}
 			++numSurfaces;
 			for (size_t ix = 0; ix + 2 < surface.indexes.size(); ix += 3) {
+				if (grassCoverage != GrassCoverage::None)
+					grass.AddFloorTriangle(surface.vertices[surface.indexes[ix]], surface.vertices[surface.indexes[ix + 1]],
+						surface.vertices[surface.indexes[ix + 2]], grassCoverage);
 				for (int corner = 0; corner < 3; ++corner) {
 					const dxrtId4Vertex_t& src = surface.vertices[(size_t)surface.indexes[ix + corner]];
 					dxrVertex_t dst = {};
 					memcpy(dst.xyz, src.xyz, sizeof(src.xyz));
-                    if (brew2 && dst.xyz[2] > 64) hasUpperTier = true;
+                    if (oe2Ceiling && dst.xyz[2] > 64) hasUpperTier = true;
 					dst.st[0] = src.st[0]; dst.st[1] = src.st[1]; dst.st[2] = 0.0f;
 					memcpy(dst.normal, src.normal, sizeof(src.normal));
 					memcpy(dst.materialTile, materialTile.data(), sizeof(dst.materialTile));
@@ -514,11 +620,15 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
                     else if (brew2 && masonry) dst.st[2] += 0.50f;
                     if (hasTile) memcpy(dst.vtinfo, tile, sizeof(tile));
 					else { dst.vtinfo[0] = -1.0f; dst.vtinfo[1] = dst.vtinfo[2] = dst.vtinfo[3] = 0.0f; }
-					sceneVertexes.push_back(dst);
-					mesh->meshTriVertexes.push_back(dst);
-					++mesh->numSceneVertexes;
+					if (cutout) {
+						cutoutVertices.push_back(dst);
+					} else {
+						sceneVertexes.push_back(dst);
+						mesh->meshTriVertexes.push_back(dst);
+						++mesh->numSceneVertexes;
+					}
 				}
-				if (brew2 && ix%6==0) {
+				if (!cutout && oe2Ceiling && ix%6==0) {
                     const auto* t=&sceneVertexes[sceneVertexes.size()-3];
                     float dx=t[1].xyz[0]-t[0].xyz[0],dy=t[1].xyz[1]-t[0].xyz[1];
                     if (std::fabs(t[0].normal[2])<0.01f && dx*dx+dy*dy>0 && t[2].xyz[2]>t[0].xyz[2])
@@ -536,8 +646,9 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 	if (dxrMeshList.empty()) dxrMeshList.push_back(mesh);
 	else dxrMeshList[0] = mesh;
 	if (hasUpperTier) {
+		ri.Printf(PRINT_DEVELOPER,"DXRT: prepared 64-unit gameplay ceiling for '%s'\n",actualName.c_str());
 		lowWorld = new dxrMesh_t();
-		lowWorld->alphaSurface = qfalse;
+		lowWorld->alphaSurface = mesh->alphaSurface;
 		lowWorld->startSceneVertex = (int)sceneVertexes.size();
 		for (auto vertex : mesh->meshTriVertexes) {
 			vertex.xyz[2] = std::fmin(vertex.xyz[2], 64.0f);
@@ -550,19 +661,34 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 			if (wall.high > wall.low) lowWalls.push_back(wall);
 		}
 	}
+	if (!cutoutVertices.empty()) {
+		const auto appendCutouts = [](const std::vector<dxrVertex_t>& vertices, bool low) {
+			auto* cutouts = new dxrMesh_t();
+			cutouts->alphaSurface = qtrue;
+			cutouts->startSceneVertex = (int)sceneVertexes.size();
+			cutouts->numSceneVertexes = (int)vertices.size();
+			for (auto vertex : vertices) {
+				if (low) vertex.xyz[2] = std::fmin(vertex.xyz[2], 64.0f);
+				sceneVertexes.push_back(vertex);
+			}
+			dxrMeshList.push_back(cutouts);
+			return cutouts;
+		};
+		cutoutWorld = appendCutouts(cutoutVertices, false);
+		if (lowWorld) lowCutoutWorld = appendCutouts(cutoutVertices, true);
+	}
+	grass.Finish();
 	ri.Printf(PRINT_ALL, "DXRT: id Tech 4 .proc '%s': models=%d surfaces=%d triangles=%d areas=%d portals=%d nodes=%d\n",
 		actualName.c_str(), (int)world.models.size(), numSurfaces, numTriangles,
 		world.numAreas, (int)world.portals.size(), (int)world.areaNodes.size());
 	ri.Printf(PRINT_ALL,"DXRT: %d surfaces with normal maps\n",numBumpSurfaces);
+	if (numDsHdSurfaces)
+		ri.Printf(PRINT_ALL, "DXRT: OEDS HD textures on %d surfaces\n", numDsHdSurfaces);
 	ri.Printf(PRINT_ALL,"DXRT: %d surfaces with parallax height maps\n",numHeightSurfaces);
 	if (numPbrSurfaces)
 		ri.Printf(PRINT_ALL, "DXRT: %d surfaces with roughness, metallic, specular and AO maps\n", numPbrSurfaces);
 	id4WorldLoaded = true;
-	const std::string mapPath = actualName.substr(0, actualName.find_last_of('.')) + ".map";
-	void* map = nullptr;
-	const int mapSize = FS_ReadFile(mapPath.c_str(), &map);
-	if (mapSize > 0 && map) ReadId4Lights(static_cast<const char*>(map), mapSize);
-	if (map) FS_FreeFile(map);
+	id4WorldSpriteDepth = actualName.find("maps/oe1_") == 0 || actualName.find("maps/oeds_") == 0;
 	ri.Printf(PRINT_ALL, "DXRT: id Tech 4 point lights: %d\n", (int)id4Lights.size());
 	r_invalidateDXRData = 1;
 }

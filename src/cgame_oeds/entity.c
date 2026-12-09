@@ -863,7 +863,7 @@ void Entity_loadState(Entity *ent, void *file, int flags)
 
 	if (ent->info & 0x4000000) {
 		int tx, ty;
-		if ((spr->info & 0x7fffff) >> 19 == 0) {
+		if ((spr->dsInfoHigh & 0x10000000u) || (spr->info & 0x780000u) == 0) {
 			tx = spr->x >> 6;
 			ty = spr->y >> 6;
 		} else {

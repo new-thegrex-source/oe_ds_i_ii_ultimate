@@ -45,6 +45,12 @@ int trap_FileLastError(void);
 
 void trap_ScreenUpdate(const unsigned short *rgb565, int width, int height, int pitchPixels);
 void trap_WindowSize(int *width, int *height);
+int trap_CustomMap(int index, char *name, int capacity);
+#define OE_CUSTOM_MAP_NAME 64
+#define OE_CUSTOM_MAP_PREVIOUS 0x3ffe
+#define OE_CUSTOM_MAP_NEXT 0x3fff
+#define OE_CUSTOM_MAP_ENTRY 0x4000
+#define OE_CUSTOM_MAP_PAGE_SIZE 64
 
 int trap_SndLoad(int resId);
 void trap_SndPlay(int channel, int handle, int loops);
@@ -79,7 +85,7 @@ int trap_RpgLeaf(const unsigned char *leaf, int size, const oeRpgTile_t *tiles,
 
 /* the port's rows in the games' Options menus (oe_options.c) */
 int Options_count(void);
-void Options_row(int i, char *label, char *value);	/* OE2 label 32 bytes, value 16 */
+void Options_row(int i, char *label, int labelSize, char *value, int valueSize);
 void Options_videoPage(int active);
 int Options_select(int i);							/* 1: refresh value, 2: video page, 3: rebuild rows */
 int Options_softkeyBar(void);						/* oe_softkeyBar: the bottom soft-key bar is drawn */

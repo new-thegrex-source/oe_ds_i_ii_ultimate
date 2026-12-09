@@ -129,6 +129,7 @@ void Canvas_setupDialog(Canvas *canvas, String *text, int style, int flags)
 	canvas->dialogItem = NULL;
 	canvas->dialogStyle = style;
 	canvas->dialogFlags = flags;
+	canvas->dialogDlcBanner = 0;
 	if (flags & DLG_TALL)
 		canvas->dialogViewLines = 8;
 	else

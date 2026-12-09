@@ -21,7 +21,7 @@ GAMEFLAGS = $(CFLAGS) -fPIC -funsigned-char -fwrapv -std=gnu11 -fvisibility=hidd
 
 QCOMMON  = cmd common cvar files ioapi md4 md5 puff q_math q_shared unzip vm vm_interpreted cm_load cm_patch cm_polylib cm_test cm_trace msg huffman net_chan net_ip parse
 ZLIB     = adler32 crc32 inffast inflate inftrees zutil
-OE       = oe_audio oe_bar oe_files oe_host oe_pmd oe_qcelp oe_res oe_server
+OE       = oe_audio oe_bar oe_files oe_host oe_mapimport oe_pmd oe_qcelp oe_res oe_server
 SERVER_SRC = $(wildcard src/server/*.c)
 HEADLESS_SRC = $(SERVER_SRC) $(QCOMMON:%=src/qcommon/%.c) $(ZLIB:%=src/zlib/%.c) $(OE:%=src/oe/%.c) \
            src/sys/con_tty.c src/sys/con_log.c src/sys/sys_main.c src/sys/sys_unix.c src/null/cl_null.c src/renderer/tr_oe_sprite2d.c src/renderer/tr_oe_raster.c src/renderer/tr_oe_palette.c src/renderer/tr_oe_primitives.c src/renderer/tr_rpg_map.c

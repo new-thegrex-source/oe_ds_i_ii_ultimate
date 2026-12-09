@@ -7,6 +7,7 @@
  * string), strCount[g] and strDataSize[g].
  */
 #include "core_local.h"
+#include "oe_vm.h"
 
 #define RES_STRINGS 1002
 
@@ -27,6 +28,8 @@ int Text_loadStringGroup(Canvas *canvas, int group)
 	IntArray groups;
 	int ok = 0;
 
+	if (group < 0 || group >= (int)(sizeof canvas->strData / sizeof canvas->strData[0]))
+		return 0;
 	Canvas_unloadStringGroup(canvas, group);
 	InputStream_ctor(&res);
 	if (Resource_open(&res, RES_STRINGS, 1)) {
@@ -35,6 +38,11 @@ int Text_loadStringGroup(Canvas *canvas, int group)
 		int16_t *offsets;
 
 		Stream_readIntArray(app->dataBuffer, &res, &groups);
+		if (group + 1 >= groups.count) {
+			Array_dtor(&groups, 0);
+			InputStream_dtor(&res, 0);
+			return 0;
+		}
 		start = groups.data[group];
 		n = groups.data[group + 1] - start;
 		/* one spare NUL byte so reading the (out of range) last offset is safe */
@@ -78,11 +86,17 @@ void Text_getString(Canvas *canvas, int group, int idx, String *out)
 {
 	const char *text = canvas->strData[group];
 	int16_t pos;
-	char c;
+	char c, compiled[4096];
 
-	if (idx < 0 || idx > canvas->strCount[group] || text == NULL)
-		return;
-	pos = canvas->strOffsets[group][idx];
+	if (group == canvas->mapStringGroup && idx >= 0 && idx < 32767 &&
+	    trap_CustomMap(-4-idx,compiled,sizeof(compiled))) {
+		text=compiled;
+		pos=0;
+	} else {
+		if (idx < 0 || idx > canvas->strCount[group] || text == NULL)
+			return;
+		pos = canvas->strOffsets[group][idx];
+	}
 	for (c = text[pos]; c != '\0'; pos = (int16_t)(pos + 1), c = text[pos]) {
 		if (c == '\\') {
 			char e;

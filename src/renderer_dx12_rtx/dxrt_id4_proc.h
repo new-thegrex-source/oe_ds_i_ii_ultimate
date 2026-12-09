@@ -47,7 +47,14 @@ bool DXRT_ParseIdTech4Proc(const char* data, size_t length,
 void DXRT_LoadWorldIdTech4Proc(const char* name);
 void DXRT_ClearIdTech4Lighting();
 bool DXRT_IdTech4LightingActive();
+bool DXRT_WorldSpriteDepth();
+bool DXRT_IdTech4EntityToken(char* token, int size);
 void DXRT_SubmitIdTech4Lights();
+
+struct dxrMesh_t;
+constexpr int DXRT_MAX_GRASS_BATCHES = 32;
+struct DxrtGrassBatch { dxrMesh_t* mesh; float floorZ, phase; };
+const std::vector<DxrtGrassBatch>& DXRT_GrassBatches();
 
 struct DxrtWallSpan { float x,y,dx,dy,low,high; };
 const std::vector<DxrtWallSpan>& DXRT_Oe2Walls();

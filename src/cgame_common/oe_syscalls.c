@@ -94,6 +94,10 @@ void trap_Exec(const char *text)
 {
 	oe_syscall(OE_TRAP_EXEC, text);
 }
+int trap_CustomMap(int index, char *name, int capacity)
+{
+	return (int)oe_syscall(OE_TRAP_CUSTOM_MAP, index, name, capacity);
+}
 int trap_ResImage(int resId, unsigned short *px, int maxPixels, int *info)
 {
 	return (int)oe_syscall(OE_TRAP_RES_IMAGE, resId, px, maxPixels, info);

@@ -16,6 +16,7 @@
 
 #include "render_local.h"
 #include "oe_hw.h"
+#include "brew_dynamic_lines.h"
 
 #define SHAPE_BOX        0x58   /* bitshape box: 88 texels square */
 
@@ -213,6 +214,8 @@ void RenderHw_line(Render *render, const Line *line)
 
 	if (!Hw_inScene() || (flags & (LINE_OCCLUDER | LINE_HIDDEN)) || !blendOf(render->blendMode, &blend, &alpha))
 		return;
+	if (render->curLine < 0 || OE1_IsDynamicLine(flags) || (flags & LINE_SPRITE))
+		blend |= OE_HW_DYNAMIC_GEOMETRY;
 	if (flags & LINE_SPRITE) {
 		tex = spriteTexture(render, line->texture, render->segFlags);
 		if (tex)
@@ -241,6 +244,7 @@ void RenderHw_billboard(Render *render, int x, int y, int left, int right, int u
 
 	if (!Hw_inScene() || !blendOf(render->blendMode, &blend, &alpha))
 		return;
+	blend |= OE_HW_DYNAMIC_GEOMETRY;
 	if (seg->flags & LINE_SPRITE) {
 		tex = spriteTexture(render, seg->texture, render->segFlags);
 		if (tex)

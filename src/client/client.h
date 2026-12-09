@@ -166,9 +166,12 @@ qboolean	CL_FreePlayKey( int key, qboolean down );
 // cl_dsmap: Orcs & Elves DS maps (rom.nds) on the GPU
 //
 void		CL_DsTexturesChanged( void );
+qboolean	CL_DsWorldTextureOverride( int tile, refDsTexture_t *texture );
+void		CL_DsAssetsChanged( void );
 void		CL_DsInit( void );
 void		CL_DsRendererStarted( void );
-void		CL_DsAddScene( vec3_t viewAxis[3] );
+void		CL_DsAddScene( vec3_t viewAxis[3], qboolean dynamicOnly );
+void		CL_DsAddSceneAt( vec3_t viewAxis[3], qboolean dynamicOnly, const vec3_t offset );
 qboolean	CL_DsModelOverridesActive( void );
 qboolean	CL_DsModelOverrideQuad( int source, const oeHwQuad_t *quad, vec3_t viewAxis[3], int fade );
 qboolean	CL_DsWalking( void );					// oe_dsWalk: on the floor, against the walls

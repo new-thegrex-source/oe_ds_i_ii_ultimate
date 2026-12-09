@@ -198,6 +198,35 @@ static void cmd_oemap(int dev)
 	Canvas_loadMap(cv, mapId, dev);
 }
 
+/* Named maps can also be started from the front end. Temporary startup
+ * fields let the normal new-game path initialize the player and menu. */
+void Canvas_finishNamedMap(Canvas *canvas);
+static int cmd_namedmap(void)
+{
+	Canvas *cv = g_app->canvas;
+	int mapId = argi(1), fresh = argi(2), dev = argi(3);
+	int startMap, skipIntro;
+
+	if (mapId < MAP_FIRST || mapId > 6013 || mapId == MAP_MENU)
+		return 0;
+	if (!fresh && cv->mapId >= MAP_FIRST && cv->mapId != MAP_MENU &&
+	    cv->state >= 2 && cv->state <= 7 && cv->state != 6) {
+		Canvas_loadMap(cv, mapId, 1);
+	} else {
+		startMap = cv->startMapId;
+		skipIntro = cv->skipIntro;
+		cv->startMapId = mapId;
+		cv->skipIntro = 1;
+		Menu_startGame(g_app->menu, 1);
+		cv->startMapId = startMap;
+		cv->skipIntro = skipIntro;
+	}
+	Canvas_finishNamedMap(cv);
+	if (dev)
+		g_app->player->god = 1;
+	return 1;
+}
+
 /* Developer and QA commands (oe-re's pipe_tick). The engine handles quit, shot and key names itself. */
 int OeGame_consoleCommand(void)
 {
@@ -205,6 +234,8 @@ int OeGame_consoleCommand(void)
 	if (!app)
 		return 0;
 	trap_Argv(0, cmd, sizeof(cmd));
+	if (!strcmp(cmd, "oe_namedmap"))
+		return cmd_namedmap();
 	if(!strcmp(cmd,"dscollectibles")) {
         g_app->player->dsCollectibles=(unsigned)argi(1)&0x7fff;
     } else if(!strcmp(cmd,"dsgallery")) {

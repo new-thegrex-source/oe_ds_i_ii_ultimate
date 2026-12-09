@@ -23,6 +23,8 @@ version.
 
 #include "client.h"
 #include "../oe/oe_local.h"
+#include "../oe/oe_ds_sprite_fit.h"
+#include "../qcommon/qfiles.h"
 #include "../renderer/tr_oe_raster.h"
 #include "../sdl/sdl_gamepad.h"
 #include <math.h>
@@ -47,8 +49,11 @@ typedef struct {
 	oeHwTexture_t	desc;			// desc.id == 0: unused
 	byte			*pixels;		// a copy of the source (Z_Malloc)
 	byte			*mask;
+	oeDsSpriteRect_t	spriteBounds;
 	unsigned short	palette[256];
 	qboolean relief;
+	qboolean pbr;
+	qhandle_t pbrShader;
 	int				uploaded;		// renderer and texture generations it was uploaded for
 	qhandle_t		shaders[4];		// per oeHwBlend_t
 	int				shaderGen;
@@ -106,6 +111,61 @@ static int CL_HwImageFlags( const oeHwTexture_t *d ) {
 	return flags;
 }
 
+/* Albedo occupies the left half. The right half packs material properties
+ * above the tangent normal and height. Staging uses the process heap. */
+static qboolean CL_HwUploadPbr( const oeHwTexture_t *desc, const char *path,
+	const byte *rgba, int width, int height ) {
+	static const char *suffixes[] = {
+		"_roughness.png", "_metallic.png", "_specular.png", "_ao.png", "_norm.png", "_height.png"
+	};
+	char base[MAX_QPATH], name[MAX_QPATH];
+	byte *atlas;
+	int index, x, y;
+	const int tileHeight = height / 2;
+	const char *file = COM_SkipPath( path );
+
+	if ( ((desc->source >> 24) & 255) != OE_HWSRC_WALL ||
+	     !Cvar_VariableIntegerValue( "r_dx12RTXActive" ) || tileHeight == 0 ||
+	     (Q_stricmp( file, "WALL4.png" ) && Q_stricmp( file, "WALL5.png" )) ) {
+		return qfalse;
+	}
+	COM_StripExtension( path, base, sizeof(base) );
+	for ( index = 0; index < 4; ++index ) {
+		Com_sprintf( name, sizeof(name), "%s%s", base, suffixes[index] );
+		if ( FS_ReadFile( name, NULL ) <= 0 ) return qfalse;
+	}
+	atlas = malloc( (size_t)width * height * 8 );
+	if ( !atlas ) return qfalse;
+	for ( y = 0; y < height; ++y )
+		Com_Memcpy( atlas + y * width * 8, rgba + y * width * 4, width * 4 );
+	for ( index = 0; index < ARRAY_LEN(suffixes); ++index ) {
+		const int channel = index < 4 ? index : (index == 4 ? 0 : 3);
+		const int components = index == 4 ? 3 : 1;
+		const int top = index < 4 ? 0 : tileHeight;
+		byte *map = NULL;
+		int mapWidth, mapHeight, c;
+		Com_sprintf( name, sizeof(name), "%s%s", base, suffixes[index] );
+		if ( FS_ReadFile( name, NULL ) > 0 ) map = OE_LoadImageRGBA( name, &mapWidth, &mapHeight );
+		if ( !map && index < 4 ) {
+			free( atlas );
+			return qfalse;
+		}
+		for ( y = 0; y < tileHeight; ++y ) {
+			static const byte flat[] = { 128, 128, 255 };
+			byte *row = atlas + ((top + y) * width * 2 + width) * 4;
+			const byte *mapRow = map ? map + (y * mapHeight / tileHeight) * mapWidth * 4 : NULL;
+			for ( x = 0; x < width; ++x )
+				for ( c = 0; c < components; ++c )
+					row[x * 4 + channel + c] = mapRow ? mapRow[(x * mapWidth / width) * 4 + c] : flat[c];
+		}
+		if ( map ) Z_Free( map );
+	}
+	re.UploadImageEx( va( "*oetex/%d/pbr", desc->id ), atlas, width * 2, height, CL_HwImageFlags( desc ) );
+	free( atlas );
+	Com_DPrintf( "DX12 RTX: projected material maps for %s (texture %d)\n", file, desc->id );
+	return qtrue;
+}
+
 /* a mod's picture for the texture (WTEXELS / STEXELS / FTEXELS.txt): uploaded in its place, any
  * size (it covers what the original covers), with the game's colour effects; qfalse without one */
 static qboolean CL_HwUploadReplacement( hwTexture_t *t ) {
@@ -119,7 +179,11 @@ static qboolean CL_HwUploadReplacement( hwTexture_t *t ) {
 	}
 	tw = CL_HwPow2( w );
 	th = CL_HwPow2( h );
-	rgba = Z_Malloc( tw * th * 4 );
+	rgba = malloc( (size_t)tw * th * 4 );
+	if ( !rgba ) {
+		Z_Free( pic );
+		return qfalse;
+	}
 	for ( y = 0; y < th; y++ ) {
 		for ( x = 0; x < tw; x++ ) {
 			const byte *s = pic + ( ( y * h / th ) * w + x * w / tw ) * 4;
@@ -136,6 +200,7 @@ static qboolean CL_HwUploadReplacement( hwTexture_t *t ) {
 			o[0] = (byte)r, o[1] = (byte)g, o[2] = (byte)b, o[3] = s[3];
 		}
 	}
+    Z_Free( pic );
     t->relief = qfalse;
     if (((d->source >> 24) & 255) == OE_HWSRC_SPRITE &&
         Cvar_VariableIntegerValue("r_dx12RTXActive") &&
@@ -147,22 +212,24 @@ static qboolean CL_HwUploadReplacement( hwTexture_t *t ) {
         Q_strcat(heightPath, sizeof(heightPath), "_height.png");
         if (FS_ReadFile(heightPath, NULL) > 0 && (height = OE_LoadImageRGBA(heightPath, &hw, &hh)) != NULL) {
             /* Diffuse and linear height share a descriptor in the projected sprite pass. */
-            byte *atlas = Z_Malloc(tw * th * 8);
-            for (y = 0; y < th; ++y) {
-                byte *row = atlas + y * tw * 8;
-                Com_Memcpy(row, rgba + y * tw * 4, tw * 4);
-                for (x = 0; x < tw; ++x)
-                    Com_Memcpy(row + (tw + x)*4, height + ((y*hh/th)*hw + x*hw/tw)*4, 4);
+            byte *atlas = malloc((size_t)tw * th * 8);
+            if (atlas) {
+                for (y = 0; y < th; ++y) {
+                    byte *row = atlas + y * tw * 8;
+                    Com_Memcpy(row, rgba + y * tw * 4, tw * 4);
+                    for (x = 0; x < tw; ++x)
+                        Com_Memcpy(row + (tw + x)*4, height + ((y*hh/th)*hw + x*hw/tw)*4, 4);
+                }
+                re.UploadImageEx(va("*oetex/%d/relief", d->id), atlas, tw*2, th, CL_HwImageFlags(d));
+                free(atlas);
+                t->relief = qtrue;
             }
-            re.UploadImageEx(va("*oetex/%d/relief", d->id), atlas, tw*2, th, CL_HwImageFlags(d));
-            Z_Free(atlas);
             Z_Free(height);
-            t->relief = qtrue;
         }
     }
-    Z_Free( pic );
+    t->pbr = CL_HwUploadPbr( d, path, rgba, tw, th );
     re.UploadImageEx( va( "*oetex/%d", d->id ), rgba, tw, th, CL_HwImageFlags( d ) );
-	Z_Free( rgba );
+	free( rgba );
 	t->uploaded = rendererGen * 1024 + textureGen;
 	return qtrue;
 }
@@ -177,6 +244,7 @@ static void CL_HwUpload( hwTexture_t *t ) {
 	if ( CL_HwUploadReplacement( t ) ) {
 		return;
 	}
+	t->pbr = qfalse;
 	rgba = Hunk_AllocateTempMemory( tw * th * 4 );
 
 	for ( y = 0; y < th; y++ ) {
@@ -251,13 +319,29 @@ void CL_HwTexture( const oeHwTexture_t *desc, const void *pixels, const byte *ma
 		if ( desc->format == OE_HWTEX_ROWS8 ) {
 			t->mask = Z_Malloc( n );
 			Com_Memcpy( t->mask, mask, n );
+			if ( ((desc->source >> 24) & 255) == OE_HWSRC_SPRITE ) {
+				int x, y, left = desc->width, right = 0, top = desc->height, bottom = 0;
+				for ( y = 0; y < desc->height; ++y ) {
+					for ( x = 0; x < desc->width; ++x ) {
+						if ( !mask[y * desc->width + x] ) continue;
+						left = MIN(left, x);
+						right = MAX(right, x + 1);
+						top = MIN(top, y);
+						bottom = MAX(bottom, y + 1);
+					}
+				}
+				t->spriteBounds.left = (float)left / desc->width;
+				t->spriteBounds.right = (float)right / desc->width;
+				t->spriteBounds.top = (float)top / desc->height;
+				t->spriteBounds.bottom = (float)bottom / desc->height;
+			}
 		}
 	}
 	t->uploaded = 0;	// uploaded when first drawn
 	t->shaderGen = 0;
 }
 
-static qhandle_t CL_HwShader( int id, int blend ) {
+static qhandle_t CL_HwShader( int id, int blend, qboolean rayWorld ) {
 	static const char *stages[4] = {
 		"alphaFunc GE128 rgbGen vertex",
 		"blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA rgbGen vertex alphaGen vertex",
@@ -278,7 +362,15 @@ static qhandle_t CL_HwShader( int id, int blend ) {
 	}
 	if ( t->shaderGen != rendererGen ) {
 		Com_Memset( t->shaders, 0, sizeof( t->shaders ) );
+		t->pbrShader = 0;
 		t->shaderGen = rendererGen;
+	}
+	if ( rayWorld && t->pbr && blend == OE_HWB_OPAQUE ) {
+		if ( !t->pbrShader ) {
+			t->pbrShader = re.RegisterShaderText( va( "*oetex/%d/pbr/%d", id, blend ),
+				va( "{ cull none nopicmip { clampMap *oetex/%d/pbr %s } }", id, stages[blend] ) );
+		}
+		if ( t->pbrShader ) return t->pbrShader;
 	}
 	if ( !t->shaders[blend] ) {
 		// the image name is that of the texture; a shader name per blend mode
@@ -504,7 +596,7 @@ void CL_HwScene( const oeHwScene_t *scene, const oeHwQuad_t *quads, const short 
 		const unsigned short *screen ) {
 	int n, y;
 
-	if ( scene->numQuads < 0 || scene->numQuads > OE_HW_MAX_QUADS ||
+	if ( !screen || scene->numQuads < 0 || scene->numQuads > OE_HW_MAX_QUADS ||
 		scene->numLights < 0 || scene->numLights > OE_HW_MAX_LIGHTS ||
 		scene->rect[2] <= 0 || scene->rect[3] <= 0 || scene->rect[2] > 4096 || scene->rect[3] > 4096 ) {
 		hwPending.valid = qfalse;
@@ -636,18 +728,24 @@ static qboolean CL_HwRpgFullWindow( void ) {
 /* the polygons of the shown frame's 3D view into a new scene, seen along axis (Orcs & Elves DS:
  * the cartridge's map and the module's sprites, cl_dsmap.c) */
 static float CL_HwViewYaw(float base);
-static qboolean CL_HwAddSpriteModel(const oeHwQuad_t *quad, int source) {
+static vec3_t q3GameOffset;
+static qboolean q3CustomPlayover;
+static qboolean CL_HwAddSpriteModel(const oeHwQuad_t *quad, const hwTexture_t *texture,
+                                  const vec3_t viewForward, qboolean customWorld) {
     const char *path;
     qhandle_t model;
     refEntity_t ent;
     vec3_t left, right, top, horizontal;
-    float spanS, spanT, height;
+    float spanS, spanT, height, planarWidth, modelScale;
+    qboolean dsFit;
 
-    if ((quad->blend & ~OE_HW_BLEND_FLAGS) != OE_HWB_OPAQUE)
+    const int blend = quad->blend & ~OE_HW_BLEND_FLAGS;
+    if (blend != OE_HWB_OPAQUE && blend != OE_HWB_ALPHA)
         return qfalse;
-    path = OE_SpriteModelOverride(source);
-    if (!path)
+    path = OE_SpriteModelOverride(texture->desc.source);
+    if (!path || (blend == OE_HWB_ALPHA && !strstr(path, "/ds_")))
         return qfalse;
+    dsFit = strstr(path, "/ds_") && strstr(path, "_fit.md3") ? qtrue : qfalse;
     spanS = (quad->st[1][0] - quad->st[0][0]) / 65536.0f;
     spanT = (quad->st[3][1] - quad->st[0][1]) / 65536.0f;
     if (fabsf(spanS) < 0.001f || fabsf(spanT) < 0.001f)
@@ -657,7 +755,8 @@ static qboolean CL_HwAddSpriteModel(const oeHwQuad_t *quad, int source) {
     CL_HwPoint(quad->xyz[0], top);
     VectorSubtract(right, left, horizontal);
     height = (top[2]-left[2]) / fabsf(spanT);
-    if (VectorLength(horizontal) < 0.01f || height <= 0)
+    planarWidth = VectorLength(horizontal) / fabsf(spanS);
+    if (planarWidth < 0.01f || height <= 0)
         return qfalse;
 
     model = re.RegisterModel(path);
@@ -666,20 +765,60 @@ static qboolean CL_HwAddSpriteModel(const oeHwQuad_t *quad, int source) {
     ent.reType = RT_MODEL;
     ent.hModel = model;
     ent.nonNormalizedAxes = qtrue;
+    modelScale = height / 64.0f;
     if (quad->blend & OE_HW_BILLBOARD_ORIGIN) {
         const unsigned origin = (unsigned)quad->alpha;
-        const float scale = height / 64.0f;
         ent.origin[0] = (short)(origin & 0xffffu);
         ent.origin[1] = -(short)(origin >> 16);
-        ent.axis[0][0] = scale;
-        ent.axis[1][1] = scale;
+        ent.axis[0][0] = modelScale;
+        ent.axis[1][1] = modelScale;
     } else {
         VectorMA(left, (0.5f - quad->st[3][0] / 65536.0f) / spanS, horizontal, ent.origin);
         VectorScale(horizontal, 1.0f / (64.0f * spanS), ent.axis[0]);
         VectorSet(ent.axis[1], -ent.axis[0][1], ent.axis[0][0], 0);
     }
     ent.origin[2] = left[2] + (quad->st[3][1] / 65536.0f - 1.0f) * height;
-    ent.axis[2][2] = height / 64;
+    if (dsFit) {
+        const oeDsSpriteRect_t *rect = &texture->spriteBounds;
+        const oeDsSpriteFacing_t facing = OE_DsSpriteFacing(path);
+        const qboolean billboard = (quad->blend & OE_HW_BILLBOARD_ORIGIN) != 0;
+        const float uLeft = quad->st[3][0] / 65536.0f;
+        const float vBottom = quad->st[3][1] / 65536.0f;
+        const float z0 = left[2] + (vBottom - rect->top) * (top[2] - left[2]) / spanT;
+        const float z1 = left[2] + (vBottom - rect->bottom) * (top[2] - left[2]) / spanT;
+        vec3_t mins, maxs, front;
+        re.ModelBounds(model, mins, maxs);
+        modelScale = OE_DsSpriteFitScale(mins, maxs, (rect->right - rect->left) * planarWidth,
+                                       (rect->bottom - rect->top) * height, facing);
+        if (!modelScale) return qfalse;
+        if (!billboard)
+            VectorMA(left, (0.5f * (rect->left + rect->right) - uLeft) / spanS, horizontal, ent.origin);
+        ent.origin[2] = MIN(z0, z1);
+        if (billboard && facing != OE_DS_FACE_OUT)
+            ent.origin[2] = MAX(ent.origin[2], hwShown.scene.floorZ / 65536.0f + 1.0f / 64.0f);
+        if (facing == OE_DS_FACE_CAMERA || (facing == OE_DS_FACE_OUT && billboard)) {
+            VectorSet(front, -viewForward[0], -viewForward[1], 0);
+        } else if (facing == OE_DS_FACE_OUT) {
+            VectorSet(front, horizontal[1], -horizontal[0], 0);
+            if (DotProduct(front, viewForward) > 0) VectorInverse(front);
+        } else if (!billboard) {
+            VectorCopy(ent.axis[0], front);
+        } else {
+            VectorSet(front, 1, 0, 0);
+        }
+        if (!VectorNormalize(front)) VectorSet(front, 1, 0, 0);
+        VectorScale(front, modelScale, ent.axis[0]);
+        VectorSet(ent.axis[1], -ent.axis[0][1], ent.axis[0][0], 0);
+        VectorMA(ent.origin, -0.5f * (mins[0] + maxs[0]), ent.axis[0], ent.origin);
+        VectorMA(ent.origin, -0.5f * (mins[1] + maxs[1]), ent.axis[1], ent.origin);
+        ent.origin[2] -= mins[2] * modelScale;
+        if (facing == OE_DS_FACE_OUT && !billboard) {
+            VectorMA(ent.origin, 0.5f * (maxs[0] - mins[0]) * modelScale + 0.125f, front, ent.origin);
+            ent.origin[2] += 0.5f * ((rect->bottom - rect->top) * height - (maxs[2] - mins[2]) * modelScale);
+        }
+    }
+    if (customWorld) VectorAdd(ent.origin, q3GameOffset, ent.origin);
+    ent.axis[2][2] = modelScale;
     Com_Memset(ent.shaderRGBA, 255, sizeof(ent.shaderRGBA));
     re.AddRefEntityToScene(&ent);
     return qtrue;
@@ -690,6 +829,7 @@ static void CL_HwAddScene( vec3_t axis[3], qboolean spritesOnly ) {
 	polyVert_t	v[4];
 	int			i, k, fade;
 	qboolean	remasteredLighting = Cvar_VariableIntegerValue( "r_oe_remasteredlighting" ) ? qtrue : qfalse;
+	const qboolean customWorld = spritesOnly && q3CustomPlayover;
     qboolean converted;
     qboolean modelOverrides;
     qboolean spriteModels = Cvar_VariableIntegerValue("oe_replaceSpritesWithModels") &&
@@ -697,7 +837,7 @@ static void CL_HwAddScene( vec3_t axis[3], qboolean spritesOnly ) {
 
 	re.ClearScene();
 	if ( CL_DsModuleMapActive() ) {
-		CL_DsAddScene( axis );
+		CL_DsAddSceneAt( axis, spritesOnly, customWorld ? q3GameOffset : NULL );
 		return;
 	}
 	fade = s->fade < 0 ? 0 : s->fade > 255 ? 255 : s->fade;
@@ -709,20 +849,21 @@ static void CL_HwAddScene( vec3_t axis[3], qboolean spritesOnly ) {
 		const oeHwQuad_t *q = &hwShown.quads[i];
 		if (spritesOnly && !(q->blend & OE_HW_DYNAMIC_GEOMETRY) && (q->tex<=0 || q->tex>=OE_HW_MAX_TEXTURES || ((hwTextures[q->tex].desc.source>>24)&255)!=OE_HWSRC_SPRITE)) continue;
 		if (spriteModels && q->tex > 0 && q->tex < OE_HW_MAX_TEXTURES &&
-			CL_HwAddSpriteModel(q, hwTextures[q->tex].desc.source))
+			CL_HwAddSpriteModel(q, &hwTextures[q->tex], axis[0], customWorld))
 			continue;
-		if ( modelOverrides && q->tex > 0 && q->tex < OE_HW_MAX_TEXTURES &&
+		if ( modelOverrides && !customWorld && q->tex > 0 && q->tex < OE_HW_MAX_TEXTURES &&
 			CL_DsModelOverrideQuad( hwTextures[q->tex].desc.source, q, axis, fade ) ) continue;
         if(converted && q->tex>0 && q->tex<OE_HW_MAX_TEXTURES &&
            ((hwTextures[q->tex].desc.source>>24)&255)==OE_HWSRC_WALL && CL_BrewDsStaticQuad(q,hwTextures[q->tex].desc.source))continue;
         int blend = q->blend & ~OE_HW_BLEND_FLAGS;
-		qhandle_t sh = CL_HwShader( q->tex, blend );
+		qhandle_t sh = CL_HwShader( q->tex, blend, spritesOnly );
 		int alpha = blend == OE_HWB_ALPHA || blend == OE_HWB_ADD ? q->alpha : 255;
 		if ( !sh ) {
 			continue;
 		}
 		for ( k = 0; k < 4; k++ ) {
 			CL_HwPoint( q->xyz[k], v[k].xyz );
+			if (customWorld) VectorAdd(v[k].xyz, q3GameOffset, v[k].xyz);
 			v[k].st[0] = q->st[k][0] / 65536.0f;
 			v[k].st[1] = q->st[k][1] / 65536.0f;
 			if ( !spritesOnly && remasteredLighting && blend == OE_HWB_OPAQUE )
@@ -740,7 +881,7 @@ static void CL_HwAddScene( vec3_t axis[3], qboolean spritesOnly ) {
 		int z = i < 1024 ? s->floorZ : s->ceilZ;
 		int p[4][3];
 		qhandle_t sh;
-		if ( tex <= 0 || !( sh = CL_HwShader( tex, OE_HWB_OPAQUE ) ) ) {
+		if ( tex <= 0 || !( sh = CL_HwShader( tex, OE_HWB_OPAQUE, qfalse ) ) ) {
 			continue;
 		}
 		p[0][0] = p[3][0] = tx * 64 << 16;
@@ -836,6 +977,20 @@ typedef enum {
 
 static q3Mode_t	q3Mode;
 static char		q3MapName[MAX_QPATH];		// loaded into the renderer
+static qboolean	q3AutoPlayover;
+static qboolean	q3ManualWorld;
+static int		q3AutoFormats = -1;
+static const char *CL_MapExtension( const char *path ) {
+	const char *dot = strrchr(path,'.');
+	const char *slash = strrchr(path,'/');
+	return dot && (!slash || dot>slash) ? dot+1 : "";
+}
+static qboolean CL_HwNativeProc( void ) {
+	return q3AutoPlayover && !Q_stricmp(CL_MapExtension(q3MapName),"proc");
+}
+static qboolean CL_HwMappedGameplay(void) {
+	return CL_HwNativeProc() || q3CustomPlayover;
+}
 static vec3_t	q3SpawnOrigin;
 static float	q3SpawnYaw;
 
@@ -855,7 +1010,6 @@ static cvar_t	*oe_use_q3bsp_on_oe2;
 static cvar_t	*oe_use_q3bsp_on_oeds;
 static cvar_t	*doom_use_q3bsp;
 static char		q3PendingGameMap[MAX_QPATH];
-static qboolean	q3AutoPlayover;
 
 static void CL_Q3PlayoverView( refdef_t *rd, float *yawOut );
 
@@ -911,7 +1065,7 @@ static void CL_Q3FindSpawn( void ) {
 }
 
 /* loads maps/<name>.bsp into the renderer (restarting it when another map is loaded) */
-static qboolean CL_Q3LoadMap( const char *arg ) {
+static qboolean CL_Q3LoadMap( const char *arg, qboolean reload ) {
 	char name[MAX_QPATH];
 
 	Q_strncpyz( name, arg, sizeof( name ) );
@@ -923,7 +1077,7 @@ static qboolean CL_Q3LoadMap( const char *arg ) {
 		Com_Printf( "%s not found\n", name );
 		return qfalse;
 	}
-	if ( q3MapName[0] && !Q_stricmp( q3MapName, name ) ) {
+	if ( !reload && q3MapName[0] && !Q_stricmp( q3MapName, name ) ) {
 		return qtrue;	// already loaded
 	}
 	if ( !q3MapName[0] || !CL_ReloadRendererWorld( name ) ) {
@@ -944,13 +1098,40 @@ static void CL_Q3StartPlayover( void ) {
 	Com_Printf( "oe_playover: the game's steps on %s\n", q3MapName );
 }
 
+typedef enum { CL_BSP_MISSING, CL_BSP_Q3, CL_BSP_NATIVE, CL_BSP_UNSUPPORTED } clBspFormat_t;
+
+static clBspFormat_t CL_MapBSPFormat( const char *path ) {
+	fileHandle_t file = 0;
+	byte header[8];
+	int length, count = 0;
+	length = FS_FOpenFileRead(path,&file,qtrue);
+	if ( file ) {
+		count = FS_Read(header,sizeof(header),file);
+		FS_FCloseFile(file);
+	}
+	if ( length < 0 ) return CL_BSP_MISSING;
+	if ( count != sizeof(header) ) return CL_BSP_UNSUPPORTED;
+	if ( !memcmp(header,"IBSP",4) ) {
+		if ( !header[5] && !header[6] && !header[7] &&
+		     (header[4]==BSP_VERSION || (header[4]==BSP_VERSION_RTCW &&
+		       !Cvar_VariableIntegerValue("r_dx12RTXActive"))) )
+			return CL_BSP_Q3;
+		return CL_BSP_UNSUPPORTED;
+	}
+	return header[0]==7 || header[0]==10 ? CL_BSP_NATIVE : CL_BSP_UNSUPPORTED;
+}
+
+qboolean CL_MapIsQuakeBSP(const char *path) {
+	return CL_MapBSPFormat(path)==CL_BSP_Q3;
+}
+
 /* The original cgame still owns map state and gameplay. This only switches
  * the 3D view drawn inside its existing viewport to a converted IBSP map. */
 void CL_HwSelectGameBSP( const char *name ) {
-	if ( !name || !name[0] ) {
-		q3PendingGameMap[0] = 0;
-		return;
-	}
+	if ( !name ) name = "";
+	if ( !Q_stricmp(q3PendingGameMap,name) ) return;
+	q3ManualWorld = qfalse;
+	q3AutoFormats = -1;
 	Q_strncpyz( q3PendingGameMap, name, sizeof( q3PendingGameMap ) );
 }
 
@@ -964,32 +1145,39 @@ static qboolean CL_HwGameBSPEnabled( void ) {
 }
 
 static void CL_HwApplyGameBSP( void ) {
-	char proc[MAX_QPATH];
-    if (!Q_stricmp(Cvar_VariableString("fs_game"),"oe2") &&
-        Cvar_VariableIntegerValue("r_dx12RTXActive") &&
-        Cvar_VariableIntegerValue("r_id4RayLighting") && q3PendingGameMap[0]) {
-        Com_sprintf(proc,sizeof(proc),"maps/%s.proc",q3PendingGameMap);
-        if (!Q_stricmp(proc,q3MapName) && q3AutoPlayover) return;
-        if (FS_ReadFile(proc,NULL)>0 && CL_Q3LoadMap(proc)) {
-            CL_Q3StartPlayover();
-            q3AutoPlayover=qtrue;
-            return;
-        }
-    }
-    if ( !CL_HwGameBSPEnabled() ) {
-		if ( q3AutoPlayover && q3Mode == Q3_PLAYOVER ) q3Mode = Q3_NONE;
-		q3AutoPlayover = qfalse;
-		return;
+	char proc[MAX_QPATH], bsp[MAX_QPATH];
+	const char *game = Cvar_VariableString("fs_game");
+	const qboolean procEnabled = (!Q_stricmp(game,"oe") || !Q_stricmp(game,"oe2") || !Q_stricmp(game,"oeds")) &&
+		Cvar_VariableIntegerValue("r_dx12RTXActive") && Cvar_VariableIntegerValue("r_id4RayLighting");
+	const qboolean bspEnabled = CL_HwGameBSPEnabled();
+	const qboolean rtx = Cvar_VariableIntegerValue("r_dx12RTXActive") != 0;
+	const int formats = procEnabled | (bspEnabled ? 2 : 0) | (rtx ? 4 : 0);
+	qboolean loaded = qfalse;
+	qboolean custom = qfalse;
+	char world[MAX_QPATH];
+	vec3_t offset;
+	if ( q3ManualWorld || q3Mode==Q3_FREECAM || formats==q3AutoFormats ) return;
+	if (OE_CustomMapWorld(q3PendingGameMap,world,offset)) {
+		if (rtx || Q_stricmp(CL_MapExtension(world),"proc")) {
+			loaded = CL_Q3LoadMap(world,qtrue);
+			custom = loaded;
+			VectorCopy(offset,q3GameOffset);
+		}
+	} else if ( q3PendingGameMap[0] ) {
+		Com_sprintf(proc,sizeof(proc),"maps/%s.proc",q3PendingGameMap);
+		Com_sprintf(bsp,sizeof(bsp),"maps/%s.bsp",q3PendingGameMap);
+		if ( procEnabled && FS_ReadFile(proc,NULL)>0 )
+			loaded = CL_Q3LoadMap(proc,qtrue);
+		if ( !loaded && bspEnabled && CL_MapBSPFormat(bsp)==CL_BSP_Q3 )
+			loaded = CL_Q3LoadMap(bsp,qtrue);
+		if ( !loaded && bspEnabled )
+			Com_Printf("Converted game BSP unavailable; keeping the original Orcs & Elves view.\n");
 	}
-	if ( !q3PendingGameMap[0] ) return;
-	if ( CL_Q3LoadMap( q3PendingGameMap ) ) {
-		CL_Q3StartPlayover();
-		q3AutoPlayover = qtrue;
-	} else {
-		Com_Printf( "Converted game BSP unavailable; keeping the original Orcs & Elves view.\n" );
-		q3AutoPlayover = qfalse;
-	}
-	q3PendingGameMap[0] = 0;
+	if ( loaded ) CL_Q3StartPlayover();
+	else if ( q3AutoPlayover && q3Mode==Q3_PLAYOVER ) q3Mode = Q3_NONE;
+	q3AutoPlayover = loaded;
+	q3CustomPlayover = custom;
+	q3AutoFormats = formats;
 }
 
 static void CL_FreecamBegin( q3Mode_t mode, const char *over ) {
@@ -1046,6 +1234,10 @@ static void CL_FreecamEnd( void ) {
 		return;
 	}
 	q3Mode = fcReturnMode;
+	if ( q3Mode==Q3_NONE ) {
+		q3ManualWorld=qfalse;
+		q3AutoFormats=-1;
+	}
 	if ( q3Mode == Q3_PLAYOVER ) {
 		Com_Printf( "oe_idtech3freecam off: back to oe_playover\n" );
 	} else {
@@ -1065,34 +1257,77 @@ qboolean CL_HwFreeView( int *view ) {
 	return qtrue;
 }
 
-static void CL_Map_f( void ) {
-	if ( Cmd_Argc() < 2 ) {
-		Com_Printf( "usage: map <name>   (maps/<name>.bsp of Quake 3; oemap for the game's own maps)\n" );
+static void CL_OpenMap( qboolean dev ) {
+	const char *game = Cvar_VariableString("fs_game");
+	const char *arg = Cmd_Argv(1);
+	const qboolean rtx = Cvar_VariableIntegerValue("r_dx12RTXActive") != 0;
+	const qboolean oeGame = !Com_IsNetworkMod() &&
+		(!Q_stricmp(game,"oe") || !Q_stricmp(game,"oe2") || !Q_stricmp(game,"oeds"));
+	char stem[MAX_QPATH], path[MAX_QPATH], bsp[MAX_QPATH], proc[MAX_QPATH], source[MAX_QPATH];
+	const char *ext = CL_MapExtension(arg);
+	clBspFormat_t format;
+	qboolean loaded = qfalse, renderOnly = qfalse;
+	if ( !arg[0] ) {
+		Com_Printf("usage: %s <name>   (native OE map, Quake 3 .bsp, or DX12 RTX .map/.proc)\n",Cmd_Argv(0));
 		return;
 	}
-	if ( !CL_Q3LoadMap( Cmd_Argv( 1 ) ) ) {
-		return;
-	}
-	if ( OE_GameRunning() && CL_HwAvailable() ) {
-		CL_Q3StartPlayover();
+	/* Keep the historical BSP route in other games and for r_testbsp. */
+	if ( !oeGame || !Q_stricmp(Cmd_Argv(0),"r_testbsp") ) {
+		loaded = CL_Q3LoadMap(arg,qfalse);
 	} else {
+		if ( strlen(arg)>=sizeof(path)-9 ) {
+			Com_Printf("Map path is too long: %s\n",arg);
+			return;
+		}
+		if ( strchr(arg,'/') ) Q_strncpyz(path,arg,sizeof(path));
+		else Com_sprintf(path,sizeof(path),"maps/%s",arg);
+		COM_StripExtension(path,stem,sizeof(stem));
+		Com_sprintf(bsp,sizeof(bsp),"%s.bsp",stem);
+		Com_sprintf(proc,sizeof(proc),"%s.proc",stem);
+		Com_sprintf(source,sizeof(source),"%s.map",stem);
+		format = CL_MapBSPFormat(bsp);
+		if ( (!ext[0] || (!Q_stricmp(ext,"bsp") && format!=CL_BSP_Q3)) &&
+		     OE_LoadNamedMap(COM_SkipPath(stem),format==CL_BSP_NATIVE ? bsp : NULL,dev) )
+			return;
+		if ( rtx && (!ext[0] || !Q_stricmp(ext,"proc") || !Q_stricmp(ext,"map")) &&
+		     FS_ReadFile(proc,NULL)>0 ) {
+			loaded = CL_Q3LoadMap(proc,qtrue);
+			renderOnly = qtrue;
+		} else if ( (!ext[0] || !Q_stricmp(ext,"bsp") || !Q_stricmp(ext,"map")) && format==CL_BSP_Q3 ) {
+			loaded = CL_Q3LoadMap(bsp,qfalse);
+		} else {
+			if ( FS_ReadFile(source,NULL)>0 || FS_ReadFile(proc,NULL)>0 )
+				Com_Printf("%s: build %s for the active renderer.\n",stem,
+					rtx ? "the matching .proc (with its .map)" : "a Quake 3 or native OE .bsp");
+			else
+				Com_Printf("%s: no compatible map found.\n",stem);
+			return;
+		}
+	}
+	if ( !loaded ) return;
+	q3AutoPlayover = qfalse;
+	q3CustomPlayover = qfalse;
+	q3ManualWorld = qtrue;
+	const qboolean gameplay = OE_GameRunning() && CL_HwAvailable() &&
+		(!oeGame || (hwShown.valid && q3PendingGameMap[0] &&
+		  Q_stricmp(q3PendingGameMap,"oe1_6009") && Q_stricmp(q3PendingGameMap,"oe2_1999") &&
+		  Q_stricmp(q3PendingGameMap,"oeds_map_menu")));
+	if ( dev || renderOnly || !gameplay ) {
+		q3Mode = Q3_NONE;
 		CL_Q3StartFreecam();
+	} else {
+		CL_Q3StartPlayover();
 	}
 }
 
-static void CL_Devmap_f( void ) {
-	if ( Cmd_Argc() < 2 ) {
-		Com_Printf( "usage: devmap <name>   (maps/<name>.bsp of Quake 3, free camera; devoemap for the game's own maps)\n" );
-		return;
-	}
-	if ( CL_Q3LoadMap( Cmd_Argv( 1 ) ) ) {
-		CL_Q3StartFreecam();
-	}
-}
+static void CL_Map_f( void ) { CL_OpenMap(qfalse); }
+static void CL_Devmap_f( void ) { CL_OpenMap(qtrue); }
 
 static void CL_Playover_f( void ) {
 	if ( q3Mode == Q3_PLAYOVER ) {
 		q3Mode = Q3_NONE;
+		q3ManualWorld = qfalse;
+		q3AutoFormats = -1;
 		Com_Printf( "oe_playover off: the game's own view\n" );
 		return;
 	}
@@ -1125,6 +1360,10 @@ static void CL_Freecam_f( void ) {
 /* back to the game's own view (oemap, devoemap) */
 void CL_HwLeaveQ3( void ) {
 	q3Mode = Q3_NONE;
+	q3ManualWorld = qfalse;
+	q3AutoPlayover = qfalse;
+	q3CustomPlayover = qfalse;
+	q3AutoFormats = -1;
 }
 
 /* a game started or stopped: no free camera over its map any more */
@@ -1137,10 +1376,11 @@ static void CL_HwGameStopped( void ) {
 /* the game's camera of the shown frame, moved onto the map */
 static void CL_Q3PlayoverView( refdef_t *rd, float *yawOut ) {
 	const oeHwScene_t *s = &hwShown.scene;
-	if (!Q_stricmpn(q3MapName,"maps/oe2_",9) && strstr(q3MapName,".proc")) {
+	if (CL_HwMappedGameplay()) {
         rd->vieworg[0]=s->viewX/65536.0f;
         rd->vieworg[1]=-s->viewY/65536.0f;
         rd->vieworg[2]=s->viewZ/65536.0f;
+        if (q3CustomPlayover) VectorAdd(rd->vieworg,q3GameOffset,rd->vieworg);
         *yawOut=CL_HwViewYaw(s->angle*(360.0f/1024.0f));
         CL_HwViewAxis(*yawOut,CL_HwViewPitch(),rd->viewaxis);
         return;
@@ -1160,8 +1400,10 @@ static void CL_Q3PlayoverView( refdef_t *rd, float *yawOut ) {
 /* Use the last game scene in freecam as well. Flying past a tile does
  * not execute its scripts; the BREW player owns the active ceiling. */
 static void CL_OE2ApplyCeiling( refdef_t *rd ) {
-	if ( hwShown.valid && !Q_stricmpn(q3MapName, "maps/oe2_", 9) &&
-	     strstr(q3MapName, ".proc") && hwShown.scene.ceilZ > 0 &&
+	const qboolean oe2 = !Q_stricmpn(q3MapName,"maps/oe2_",9) ||
+		(q3CustomPlayover && !Q_stricmp(Cvar_VariableString("fs_game"),"oe2"));
+	if ( hwShown.valid && oe2 && !Q_stricmp(CL_MapExtension(q3MapName),"proc") &&
+	     hwShown.scene.ceilZ > 0 &&
 	     hwShown.scene.ceilZ <= (64 << 16) )
 		rd->rdflags |= RDF_OE2_LOW_CEILING;
 }
@@ -1169,10 +1411,15 @@ static void CL_OE2ApplyCeiling( refdef_t *rd ) {
 static float lanternRaise;
 static int lanternUpdateTime;
 
+static qboolean CL_OE2Playover(void) {
+    return !Q_stricmpn(q3MapName, "maps/oe2_", 9) ||
+        (q3AutoPlayover && !Q_stricmp(Cvar_VariableString("fs_game"), "oe2"));
+}
+
 static void CL_UpdateLantern(void) {
     int now = Sys_Milliseconds();
     qboolean active = Cvar_VariableIntegerValue("r_dx12RTXActive") &&
-        q3Mode == Q3_PLAYOVER && !Q_stricmpn(q3MapName, "maps/oe2_", 9) &&
+        q3Mode == Q3_PLAYOVER && CL_OE2Playover() &&
         strstr(q3MapName, ".proc") && Cvar_VariableIntegerValue("r_oeDarkMode");
     if (!active) {
         lanternRaise = 0;
@@ -1185,24 +1432,38 @@ static void CL_UpdateLantern(void) {
     lanternUpdateTime = now;
 }
 
-static void CL_OE2LiveLights(refdef_t *rd) {
+static void CL_ProcLiveLights(refdef_t *rd) {
     const oeHwScene_t *s = &hwShown.scene;
     int i;
+    const qboolean stockOe2 = !Q_stricmpn(q3MapName, "maps/oe2_", 9);
+    const qboolean oe2 = CL_OE2Playover();
+    const qboolean ds = !Q_stricmpn(q3MapName, "maps/oeds_", 10);
+    const qboolean authoredDlc = !Q_stricmp(q3MapName, "maps/dlc01_entrance.proc") ||
+        !Q_stricmp(q3MapName, "maps/dlc01_dragon_lair.proc");
     if (!Cvar_VariableIntegerValue("r_dx12RTXActive") || !hwShown.valid ||
-        Q_stricmpn(q3MapName,"maps/oe2_",9) || !strstr(q3MapName,".proc")) return;
-    if (Cvar_VariableIntegerValue("developer")) {
-        static int lastCount = -1;
-        if (lastCount != s->numLights) {
-            Com_DPrintf("OE2: %d active map lights, ceiling %.0f\n", s->numLights, s->ceilZ / 65536.0f);
-            lastCount = s->numLights;
-        }
-    }
-    rd->rdflags |= RDF_OE2_LIVE_LIGHTS;
-    if (q3Mode == Q3_PLAYOVER && lanternRaise > 0 && Cvar_VariableIntegerValue("r_oeDarkMode")) {
+        (!oe2 && !ds) || !strstr(q3MapName,".proc")) return;
+    if (oe2 && q3Mode == Q3_PLAYOVER && lanternRaise > 0) {
         vec3_t origin;
         VectorMA(rd->vieworg, 6, rd->viewaxis[0], origin);
         re.AddLightToScene(origin, 230, lanternRaise*1.8f, lanternRaise*1.12f, lanternRaise*0.54f);
     }
+    if (authoredDlc) {
+        rd->rdflags |= RDF_OE_CUSTOM_WORLD | RDF_OE_AUTHORED_LIGHTS;
+    } else if (oe2 && !stockOe2 && !s->numLights) {
+        rd->rdflags |= RDF_OE_CUSTOM_WORLD;
+        return; // Authored .map lights also light levels without live light sprites.
+    }
+    if (Cvar_VariableIntegerValue("developer")) {
+        static int lastCount = -1;
+        static char lastMap[MAX_QPATH];
+        if (lastCount != s->numLights || Q_stricmp(lastMap, q3MapName)) {
+            Com_DPrintf("%s: %d active RTX lights on %s\n", oe2 ? "OE2" : "OE DS", s->numLights, q3MapName);
+            Q_strncpyz(lastMap, q3MapName, sizeof(lastMap));
+            lastCount = s->numLights;
+        }
+    }
+    if (!authoredDlc)
+        rd->rdflags |= oe2 ? RDF_OE2_LIVE_LIGHTS : RDF_OEDS_RTX_LIGHTS;
     for (i = 0; i < s->numLights; ++i) {
         const oeHwLight_t *l = &s->lights[i];
         vec3_t pos = {(float)l->x, (float)-l->y, (float)l->z};
@@ -1227,8 +1488,9 @@ static void CL_Q3DrawPlayover( float sx, float sy, float scale ) {
 	CL_HwViewRect( &rd, &hwShown.scene, sx, sy, scale );
 	CL_Q3PlayoverView( &rd, &yaw );
 	CL_OE2ApplyCeiling( &rd );
-	if (!Q_stricmpn(q3MapName,"maps/oe2_",9) && strstr(q3MapName,".proc")) CL_HwAddScene(rd.viewaxis,qtrue);
-    CL_OE2LiveLights(&rd);
+	if (CL_HwMappedGameplay()) CL_HwAddScene(rd.viewaxis, qtrue);
+	if (q3CustomPlayover) rd.rdflags |= RDF_OE_CUSTOM_WORLD;
+    CL_ProcLiveLights(&rd);
 	re.RenderScene( &rd );
 }
 
@@ -1410,15 +1672,15 @@ void CL_HwDrawWorldView( void ) {
 		rd.rdflags = RDF_NOWORLDMODEL;
 	} else if ( q3Mode == DS_VIEW ) {
 		re.ClearScene();
-		CL_DsAddScene( rd.viewaxis );
+		CL_DsAddScene( rd.viewaxis, qfalse );
 		rd.rdflags = RDF_NOWORLDMODEL;
 	} else {
 		re.ClearScene();
 		if (fcReturnMode == Q3_PLAYOVER) {
             CL_OE2ApplyCeiling(&rd);
-            if (hwShown.valid && !Q_stricmpn(q3MapName, "maps/oe2_", 9) && strstr(q3MapName, ".proc"))
+            if (hwShown.valid && CL_HwNativeProc())
                 CL_HwAddScene(rd.viewaxis, qtrue);
-            CL_OE2LiveLights(&rd);
+            CL_ProcLiveLights(&rd);
         }
 	}
 	rd.width = cls.glconfig.vidWidth;
@@ -1540,6 +1802,8 @@ void CL_HwInit( void ) {
 
 void CL_HwVidRestart( void ) {
 	q3MapName[0] = 0;	// the renderer drops its world
+	q3ManualWorld = qfalse;
+	q3AutoFormats = -1;
 	if ( q3Mode != GAME_FREECAM && q3Mode != DS_VIEW ) {	// (a DS map is not in the renderer)
 		q3Mode = Q3_NONE;
 	}

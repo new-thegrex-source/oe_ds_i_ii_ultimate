@@ -9,6 +9,7 @@
  */
 
 #include "game.h"
+#include "oe_vm.h"
 
 /* Save-file chunk magics (little-endian ASCII) */
 #define MAGIC_CONFIG_HEAD 0x47464348 /* "HCFG" */
@@ -25,6 +26,12 @@
 #define NUM_LERP_SPRITES  16
 #define NUM_DROP_SLOTS    8
 #define NUM_SAVED_MENUS   13
+#define OE2_MAP_RESOURCE_BASE 1999
+
+static int isIntegratedMap(int mapId)
+{
+	return mapId >= OE2_DLC_FIRST_MAP && mapId <= OE2_DLC_LAST_MAP;
+}
 
 /* Tile-event word fields (Render.tileEvents[]) */
 #define EVENT_FIRST_CMD(ev) (((ev) & 0xfffff) >> 9)
@@ -147,6 +154,10 @@ void Game_deleteSaveFiles(void)
 		saveFileName(&name, i);
 		IFILEMGR_Remove(g_app->fileMgr, String_cstr(&name));
 	}
+	for (i = OE2_DLC_FIRST_MAP; i <= OE2_DLC_LAST_MAP; ++i) {
+		saveFileName(&name, i + 2);
+		IFILEMGR_Remove(g_app->fileMgr, String_cstr(&name));
+	}
 	saveFileName(&name, 0);
 	IFILEMGR_Remove(g_app->fileMgr, String_cstr(&name));
 	saveFileName(&name, 1);
@@ -168,6 +179,12 @@ void Game_doChangeMap(Game *game)
 	app->player->critCounter = 0;
 	app->player->lastTarget = NULL;
 	pending = game->pendingChangeMap;
+	if (isIntegratedMap((pending & 0xff) + 1) &&
+	    trap_ResSize(OE2_MAP_RESOURCE_BASE + (pending & 0xff) + 1) <= 0) {
+		game->pendingChangeMap = 0;
+		Oe_print("Cannot enter an integrated DLC level. Its pack is unavailable.\n");
+		return;
+	}
 	/* Bits 8..30 carry a spawn position for the new map (Game_spawnPlayer). */
 	game->spawnOverride = (pending & 0x7fffffff) >> 8;
 
@@ -723,6 +740,7 @@ int Game_savePlayerState(Game *game, OutputStream *os, short mapId, int x, int y
 	OutStream_writeInt(os, app->canvas->gotoAngle);
 	if (Player_saveState(app->player, os) == 0)
 		return 0;
+	Dlc01_Save(os);
 	OutStream_writeInt(os, MAGIC_PLAYER_TAIL);
 	return os->error == 0;
 }
@@ -767,7 +785,9 @@ int Game_loadPlayerHeader(Game *game, InputStream *stream)
 	cv->gotoY = Stream_readInt(stream);
 	cv->gotoAngle = Stream_readInt(stream);
 	game->spawnOverride = 0;
-	return Player_loadState(app->player, stream) != 0;
+	if (!Player_loadState(app->player, stream)) return 0;
+	Dlc01_Load(stream);
+	return 1;
 }
 
 /* 0x00028dac  slot 1 = "SD_0" (saved game), slot 2 = "SD_1" (level start);
@@ -1203,7 +1223,7 @@ void Game_loadWorld(Game *game)
 	InputStream stream;
 	String name;
 
-	if (app->canvas->mapId >= 8)
+	if (app->canvas->mapId >= 8 && !isIntegratedMap(app->canvas->mapId))
 		return;
 	if (game->skipLevel != 0) {
 		game->skipLevel = 0;
@@ -1270,7 +1290,7 @@ void Game_saveState(Game *game, int lastMap, int mapId, int x, int y, int angle,
 		}
 	}
 
-	if ((saveType & 2) && lastMap + 2 <= 9) {
+	if ((saveType & 2) && (lastMap + 2 <= 9 || isIntegratedMap(lastMap))) {
 		OutputStream_ctor(&os);
 		saveFileName(&name, lastMap + 2);
 		if (File_open(&os, &name, _OFM_CREATE) != 0) {

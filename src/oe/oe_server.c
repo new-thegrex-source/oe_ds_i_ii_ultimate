@@ -5,9 +5,18 @@
 
 cvar_t *cl_shownet;
 
-qboolean Com_IsNetworkMod(void) {
+qboolean Com_IsCoopGame(void) {
     const char *dir=Cvar_VariableString("fs_game");
-    return !Q_stricmp(dir,"oecoop") || !Q_stricmp(dir,"oe2coop") || !Q_stricmp(dir,"oemp");
+    return !Q_stricmp(dir, "oe") || !Q_stricmp(dir, "oe2") || !Q_stricmp(dir, "oeds");
+}
+
+qboolean Com_IsNetworkMod(void) {
+    return !Q_stricmp(Cvar_VariableString("fs_game"),"oemp") ||
+        (Com_IsCoopGame() && Cvar_VariableIntegerValue("oe_coop"));
+}
+
+const char *Com_CoopModuleName(const char *module) {
+    return Com_IsCoopGame() ? va("%s_coop_%s", module, Cvar_VariableString("fs_game")) : module;
 }
 
 void CL_MapLoading(void) {

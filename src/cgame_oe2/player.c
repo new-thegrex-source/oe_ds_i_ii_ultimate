@@ -981,6 +981,8 @@ void Player_reset(Player *player, int resetView)
 	app->render->drunkLevel = 0;
 	app->render->drunkTarget = 0;
 	player->gameCompleted = 0;
+	player->dlc01Quest = 0;
+	Dlc01_ApplyWeapon();
 }
 
 /* 0x0003fd70 */

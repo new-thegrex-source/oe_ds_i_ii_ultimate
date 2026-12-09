@@ -36,6 +36,8 @@ byte *CL_LoadImageRGBA( const char *name, int *w, int *h ) { (void)name; *w = *h
 void CL_HwTexturesChanged( void ) {}
 int CL_FreeMove( oeFreeMove_t *move ) { Com_Memset( move, 0, sizeof( *move ) ); return 0; }	/* QA runs turn-based */
 void CL_HwLeaveQ3( void ) {}
+void CL_HwSelectGameBSP( const char *name ) { (void)name; }
+qboolean CL_MapIsQuakeBSP( const char *path ) { (void)path; return qfalse; }
 qboolean CL_DsStart( void ) { Com_Printf( "Orcs & Elves DS needs the client (its maps are drawn on the GPU)\n" ); return qfalse; }
 int CL_DsFile( const char *path, void *buf, int size ) { (void)path; (void)buf; (void)size; return -1; }
 qboolean CL_DsModuleMap( const char *name ) { (void)name; return qfalse; }

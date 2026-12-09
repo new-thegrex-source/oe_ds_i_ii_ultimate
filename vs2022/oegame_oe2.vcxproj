@@ -39,6 +39,10 @@
     <OutDir>$(OeOutDir)oe2\</OutDir>
     <TargetName>oegamex86_64</TargetName>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(OeDlc01)'=='true'">
+    <IntDir>$(OeRoot)build\obj\$(Configuration)\cgame_oe2_DLC01\</IntDir>
+    <TargetName>cgame_oe2_DLC01x86_64</TargetName>
+  </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
       <PreprocessorDefinitions>%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -53,6 +57,7 @@
     </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="..\src\cgame_oe2_DLC01\quest.c" Condition="'$(OeDlc01)'=='true'"><AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="..\src\cgame_common\oe_game.c"><AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="..\src\cgame_oe2\app.c"><AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="..\src\cgame_oe2\canvas.c"><AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions></ClCompile>
@@ -103,6 +108,11 @@
     <ClCompile Include="..\src\cgame_common\moddata.c"><AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="..\src\cgame_common\oe_syscalls.c"><AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions></ClCompile>
   </ItemGroup>
+  <ItemDefinitionGroup Condition="'$(OeDlc01)'=='true'">
+    <ClCompile>
+      <PreprocessorDefinitions>OE2_DLC01;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="..\src\cgame_oe2\core_local.h" />
     <ClInclude Include="..\src\cgame_oe2\game.h" />

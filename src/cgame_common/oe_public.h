@@ -19,6 +19,9 @@ typedef struct {
 } oeHdSprite_t;
 
 #define OE_GAME_API_VERSION	1
+#define OE2_DLC_FIRST_MAP 15
+#define OE2_DLC_LAST_MAP 32
+#define OE2_DLC_STRING_OFFSET 5
 #define OE_FILE_TRUNCATE 16	/* Open a writable save, truncating any prior contents. */
 
 /* Default module name: vm/oegame.qvm or oegame<ARCH_STRING>.dll in the game folder.
@@ -149,7 +152,8 @@ typedef enum {
 	OE_TRAP_HW_SCENE,			/* (const oeHwScene_t *scene, const oeHwQuad_t *quads,
 								 *  const short *flatTiles, const unsigned short *view) the 3D view of the
 								 *  frame presented next; view = the game's own picture of it (rect[2] x
-								 *  rect[3] RGB565, screenPitch per row) */
+								 *  rect[3] RGB565, screenPitch per row). A null view with
+								 *  screenPitch 0 discards the pending scene. */
 	OE_TRAP_HW_FREEVIEW,		/* (int view[4]) -> 1 while the engine flies a free camera over the game's
 								 *  map (oe_idtech3freecam): view = x, y, z (world units), angle (1024 per
 								 *  turn). The game then renders from there, the whole map (no culling) and
@@ -186,6 +190,7 @@ typedef enum {
 	OE_TRAP_HW_MAP = 45,
 	OE_TRAP_HW_GAME_MAP = 46, /* (const char *name) Doom RPG source-map name for doom_useQ3BSP */
 	OE_TRAP_WINDOW_SIZE = 47, /* (int *width, int *height) current client output dimensions */
+	OE_TRAP_CUSTOM_MAP, /* -2 checks for an active custom map, -1 lists maps, >=0 copies a name */
 	OE_TRAP_SPAN = 91,
     OE_TRAP_FLAT = 92,
     OE_TRAP_PALETTE = 93,
@@ -255,6 +260,7 @@ typedef enum {
 #define OE_HWSRC_WALL		1
 #define OE_HWSRC_SPRITE		2
 #define OE_HWSRC_FLAT		3
+#define OE_HWSRC_DLC01_BREATH	4
 #define OE_HWSRC( kind, n )	( ( kind ) << 24 | ( n ) )
 
 typedef struct {

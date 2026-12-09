@@ -191,7 +191,7 @@ void RayGen()
         gSceneDepth[launchIndex] = saturate((1 - 0.1 / viewDepth) * (1000.0 / 999.9));
     }
     float modelDepth = 0;
-    if (id4Lighting.z != 0 && surface && hit.worldNormal.w == 1) {
+    if (surface && (historyFlags.w != 0 || (id4Lighting.z != 0 && hit.worldNormal.w == 1))) {
         const float3 forwardView = mul(projectionI, float4(0, 0, 1, 1)).xyz;
         const float3 forward = normalize(mul(viewI, float4(forwardView, 0)).xyz);
         modelDepth = dot(hit.worldOrigin.xyz - timeViewOrg.yzw, forward);

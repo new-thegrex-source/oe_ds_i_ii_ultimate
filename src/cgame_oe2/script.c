@@ -17,7 +17,7 @@
 #include "game.h"
 #include "brew_door_ops.h"
 
-/* Opcodes 0x3a..0x73 of ScriptThread_executeCommand live in script_ext.c. Same return codes. */
+/* Opcodes 0x3a and higher are handled in script_ext.c. */
 int ScriptThread_executeExtCommand(ScriptThread *thread, ScriptFrame *frame, int opcode, int arg);
 
 enum {
@@ -647,10 +647,7 @@ int ScriptThread_executeCommand(ScriptThread *thread, ScriptFrame *frame, int op
 	int b2 = (arg >> 16) & 0xff;
 	int b3 = (int)((uint32_t)arg >> 24);
 
-	/* The jump table covers 0..0x73 (unsigned compare); anything else is a no-op. */
-	if ((uint32_t)opcode > 0x73)
-		return SCRIPT_DONE;
-	if (opcode >= EV_FIRST_EXT)
+	if ((uint32_t)opcode >= EV_FIRST_EXT)
 		return ScriptThread_executeExtCommand(thread, frame, opcode, arg);
 
 	switch (opcode) {

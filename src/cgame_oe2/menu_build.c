@@ -15,6 +15,7 @@
 
 #include "game.h"
 #include "oe_vm.h"
+#include "../cgame_common/oe_dlc_menu.h"
 
 #define MOD_STORE_TABLE 0x464a0u /* 37 x {u32 itemType, u32 itemIndex, u32 price, u32 quantity} */
 #define MOD_STR_CHECK   0x46744u /* "\x87": check mark (equipped) */
@@ -272,16 +273,16 @@ static void buildArmory(Menu *menu, MenuSystem *ms)
 /* 0x130 food: two of the entries depend on whether this is map 2 */
 static void buildFood(Menu *menu, MenuSystem *ms)
 {
-	int isMap2 = g_app->canvas->mapId == 2;
+	int sellsDwarvenAle = g_app->canvas->mapId == 2 || Dlc01_IsBarracks();
 
 	storeHeader(menu, ms);
 	addTitleId(menu, 0x10c);
 	for (int w = 0x68; w < 0x75; w += 4) {
 		EntityDef *def = storeDef(w);
 		if (def->eSubType == 0) {
-			if (def->parm == 0xd && !isMap2)
+			if (def->parm == 0xd && !sellsDwarvenAle)
 				continue;
-			if (def->parm == 0xc && isMap2)
+			if (def->parm == 0xc && sellsDwarvenAle)
 				continue;
 		}
 		addStoreItem(menu, &def->name, def, w);
@@ -438,7 +439,7 @@ static void buildWeapons(Menu *menu, MenuSystem *ms)
 	wrapInDots(&menu->scratch1);
 	MenuSystem_addItem(menu, &menu->scratch0, &menu->scratch1, 0x41);
 
-	for (int w = 0; w < 11; w++) {
+	for (int w = 0; w < OE2_PLAYER_WEAPONS; w++) {
 		if ((pl->weapons & arm_bit(w)) == 0)
 			continue;
 		String name, ammo;
@@ -450,7 +451,7 @@ static void buildWeapons(Menu *menu, MenuSystem *ms)
 		}
 		String_appendString(&name, &def->name);
 		String_ctor(&ammo);
-		int ammoType = app->combat->weapons[w].ammoType;
+		int ammoType = OE2_PLAYER_WEAPON(w)->ammoType;
 		if (ammoType == 0) {
 			String_appendCStr_76f0(&ammo, mod_cstr(MOD_STR_DOT));
 			String_appendCStr_76f0(&ammo, mod_cstr(MOD_STR_DOT));
@@ -611,6 +612,16 @@ static void buildDebug(Menu *menu, MenuSystem *ms)
 }
 
 /* 0xc9 change map */
+static void addCustomMapRow(Menu *menu, MenuSystem *ms, char *name, int action)
+{
+	String label;
+	String_ctor(&label);
+	String_appendCStr_40274(&label,name);
+	addText(menu,&label,0);
+	String_dtor(&label,0);
+	ms->items[ms->numItems-1].action=action;
+}
+
 static void buildChangeMap(Menu *menu, MenuSystem *ms)
 {
 	ms->type = 1;
@@ -629,6 +640,18 @@ static void buildChangeMap(Menu *menu, MenuSystem *ms)
 	addId(menu, 199, 0);
 	if (g_app->canvas->mapId != 0)
 		addId(menu, 0xcd, 0);
+	{
+		char name[OE_CUSTOM_MAP_NAME];
+		int i, start, count = trap_CustomMap(-1,NULL,0);
+		if (ms->customMapPage >= count) ms->customMapPage = 0;
+		start=ms->customMapPage;
+		if (start)
+			addCustomMapRow(menu,ms,(char *)Loc_Label("ui.custom_maps_previous","Previous custom maps"),OE_CUSTOM_MAP_PREVIOUS);
+		for (i=start; i<count && i<start+OE_CUSTOM_MAP_PAGE_SIZE; ++i)
+			if (trap_CustomMap(i,name,sizeof(name))) addCustomMapRow(menu,ms,name,OE_CUSTOM_MAP_ENTRY+i);
+		if (i<count)
+			addCustomMapRow(menu,ms,(char *)Loc_Label("ui.custom_maps_next","More custom maps"),OE_CUSTOM_MAP_NEXT);
+	}
 }
 
 /* 0xca cheats */
@@ -796,7 +819,7 @@ static void buildOptions(Menu *menu, MenuSystem *ms, int menuId)
 	for (int i = 0; i < optionCount; i++) {
 		char label[32], value[16];
 		String a, b;
-		Options_row(i, label, value);
+		Options_row(i, label, sizeof label, value, sizeof value);
 		String_ctor(&a);
 		String_ctor(&b);
 		String_appendCStr_76f0(&a, label);
@@ -981,6 +1004,23 @@ void Menu_initMenu(Menu *menu, int menuId)
         addLanguageRow(menu,"ui.russian","Russian");
         addLanguageRow(menu,"ui.back","Back");
         break;
+	case OE_MENU_DLC_INFO:
+	case OE_MENU_DLC: {
+		ms->type = 4;
+		ms->backMenu = menuId == OE_MENU_DLC_INFO ? OE_MENU_DLC : 3;
+		MenuSystem_loadMainImages();
+		ms->imgBG = &ms->imgLogo;
+#define DLC_ROW(title, info) do { \
+		String text; \
+		String_ctor(&text); \
+		String_appendCStr_40274(&text, (char *)(title)); \
+		addText(menu, &text, 8 | ((info) ? 4 : 0)); \
+		String_dtor(&text, 0); \
+	} while (0)
+		if (menuId == OE_MENU_DLC_INFO) OE_DLC_INFO_ITEMS(DLC_ROW); else OE_DLC_ADD_ITEMS(DLC_ROW);
+#undef DLC_ROW
+		break;
+	}
     case 3: /* main menu */
 		ms->type = 4;
 		ms->backMenu = -1;
@@ -994,6 +1034,11 @@ void Menu_initMenu(Menu *menu, int menuId)
 		addId(menu, 0x45, 8);
 		addId(menu, 0x47, 8);
 		addId(menu, 0x44, 8);
+		{
+			char count[8];
+			trap_Cvar_VariableStringBuffer("oe_dlcCount", count, sizeof(count));
+			if (atoi(count) > 0) addLanguageRow(menu,"ui.dlc","DLC");
+		}
 		break;
 
 	case 4: { /* help / about */

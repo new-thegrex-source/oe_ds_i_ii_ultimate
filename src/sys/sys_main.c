@@ -437,10 +437,19 @@ void *Sys_LoadDll( const char *name, char *fqpath ,
 	homepath = Cvar_VariableString( "fs_homepath" );
 	gamedir = Cvar_VariableString( "fs_game" );
 
-	libHandle = Sys_TryLibraryLoad(homepath, gamedir, fname, fqpath);
-
-	if(!libHandle && basepath)
-		libHandle = Sys_TryLibraryLoad(basepath, gamedir, fname, fqpath);
+	if (FS_DlcOwnModules()) {
+		char relative[MAX_QPATH * 2];
+		Com_sprintf(relative, sizeof(relative), "dlc/%s/%s", FS_DlcModuleId(), fname);
+		libHandle = Sys_TryLibraryLoad(homepath, gamedir, relative, fqpath);
+		if (!libHandle && Q_stricmp(homepath, basepath))
+			libHandle = Sys_TryLibraryLoad(basepath, gamedir, relative, fqpath);
+		if (!libHandle && FS_DlcCacheModule(fname, relative, sizeof(relative)))
+			libHandle = Sys_TryLibraryLoad(homepath, gamedir, relative, fqpath);
+	} else {
+		libHandle = Sys_TryLibraryLoad(homepath, gamedir, fname, fqpath);
+		if (!libHandle && basepath && Q_stricmp(homepath, basepath))
+			libHandle = Sys_TryLibraryLoad(basepath, gamedir, fname, fqpath);
+	}
 
 	if(!libHandle) {
 		Com_Printf ( "Sys_LoadDll(%s) failed to load library\n", name );

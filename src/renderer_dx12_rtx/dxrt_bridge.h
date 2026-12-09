@@ -413,8 +413,10 @@ void GL_RegisterTexture(const char* texturePath, int width, int height, byte* da
 void GL_LoadMegaNormalTexture(D3D12_CPU_DESCRIPTOR_HANDLE& srvPtr);
 void GL_CreateInstanceInfo(D3D12_CPU_DESCRIPTOR_HANDLE& srvPtr);
 void GL_FindMegaTile(const char* name, float& x, float& y, float& width, float& height);
-void DXRT_RegisterWorldTexture(const char* logicalName, const char* imageName);
-bool DXRT_RegisterWorldMaterialMaps(const char* logicalName, const char* const paths[4], float tile[4]);
+void DXRT_RegisterWorldTexture(const char* logicalName, const char* imageName,
+	const refDsTexture_t* dsTexture = nullptr, bool tangentNormal = false);
+bool DXRT_RegisterWorldMaterialMaps(const char* logicalName, const char* const paths[4], float tile[4],
+	const refDsTexture_t* dsTexture = nullptr);
 void GL_Upload32(int textureId, unsigned* data, int width, int height, int mipmap, int alpha);
 void GL_DispatchRays(const vec3_t vieworg);
 

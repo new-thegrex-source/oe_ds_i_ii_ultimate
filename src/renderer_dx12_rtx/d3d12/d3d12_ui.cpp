@@ -41,7 +41,7 @@ struct uiVertex_t
 	vec4_t xyz;
 	vec3_t st; /* (s/w, t/w, 1/w) - perspective-correct when w varies */
 	vec4_t color; /* rgb = modulate, a = alphaTest threshold */
-    vec3_t reliefView; /* xy = parallax shift, z = depth test against ray-traced models */
+    vec3_t reliefView; /* xy = parallax shift or PBR view direction, z = depth test plus material mode */
 };
 
 uiVertex_t* uiVertexPool;
@@ -423,7 +423,7 @@ void GL_AddUITexturedQuad( float x, float y, float w, float h,
 
 /* Append N screen-space triangles (3*N verts) to the UI pass. Used to rasterize
  * CL_Hw/OE AddPolyToScene polys in DXR when a full 3D pipeline is unavailable. */
-void GL_AddUITriangles( int numVerts, const float* xywstcolor, tr_texture* texture, float alphaTest, bool clamp, bool additive, const float *lightUV, const float *viewUV, bool testModelDepth )
+void GL_AddUITriangles( int numVerts, const float* xywstcolor, tr_texture* texture, float alphaTest, bool clamp, bool additive, const float *lightUV, const float *viewUV, bool testModelDepth, bool pbr, bool emissive )
 {
 	(void)clamp; /* global sampler is WRAP (tinydx default); clampMap refinement TODO */
 	/* xywstcolor: per vert [x,y,w,s,t,r,g,b] (8 floats). w=view depth for
@@ -458,7 +458,7 @@ void GL_AddUITriangles( int numVerts, const float* xywstcolor, tr_texture* textu
 		v->st[0]  = s[3] * invw; v->st[1] = s[4] * invw; v->st[2] = lightUV ? -invw : invw;
         v->reliefView[0] = viewUV[0];
         v->reliefView[1] = viewUV[1];
-        v->reliefView[2] = testModelDepth ? 1.f : 0.f;
+        v->reliefView[2] = (testModelDepth ? 1.f : 0.f) + (pbr ? 2.f : 0.f) + (emissive ? 4.f : 0.f);
         if (lightUV) { v->xyz[2] = lightUV[0]; v->xyz[3] = lightUV[1]; }
 		v->color[0] = s[5]; v->color[1] = s[6]; v->color[2] = s[7];
 		v->color[3] = alphaTest > 0 ? alphaTest : -1.0f - s[8];
@@ -510,4 +510,77 @@ void GL_Upload32( int textureId, unsigned* data, int width, int height, int mipm
 	}
 
 	tr_util_update_texture_uint8( renderer->graphics_queue, width, height, width * 4, ( byte* )data, 4, textures[textureId].texture, NULL, NULL );
+}
+
+struct DXRT_RawUpload {
+	std::vector<byte> pixels;
+	ComPtr<ID3D12Resource> staging;
+	UINT64 capacity = 0;
+	bool pending = false;
+};
+
+static std::unordered_map<int, DXRT_RawUpload> dxrtRawUploads;
+static std::vector<tr_texture*> dxrtRawRetired, dxrtRawInFlight;
+
+static void GL_QueueRawUpload(int id, const byte* data, int width, int height)
+{
+	auto& slot = textures[id];
+	if (slot.texture && (slot.width != width || slot.height != height)) {
+		dxrtRawRetired.push_back(slot.texture);
+		slot.texture = nullptr;
+	}
+	slot.width = width;
+	slot.height = height;
+	if (!slot.texture)
+		tr_create_texture_2d(renderer, width, height, tr_sample_count_1,
+			tr_format_r8g8b8a8_unorm, 1, nullptr, false,
+			tr_texture_usage_sampled_image | tr_texture_usage_storage_image, &slot.texture);
+	auto& upload = dxrtRawUploads[id];
+	upload.pixels.assign(data, data + size_t(width) * height * 4);
+	upload.pending = true;
+}
+
+static void GL_RetireRawUploads()
+{
+	for (auto* texture : dxrtRawInFlight) tr_destroy_texture(renderer, texture);
+	dxrtRawInFlight.clear();
+}
+
+static void GL_FlushRawUploads()
+{
+	const auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	for (auto& [id, upload] : dxrtRawUploads) {
+		if (!upload.pending) continue;
+		auto* target = textures[id].texture->dx_resource;
+		const auto desc = target->GetDesc();
+		D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout = {};
+		UINT64 bytes = 0;
+		m_device->GetCopyableFootprints(&desc, 0, 1, 0, &layout, nullptr, nullptr, &bytes);
+		if (bytes > upload.capacity) {
+			ThrowIfFailed(m_device->CreateCommittedResource(
+				&CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD), D3D12_HEAP_FLAG_NONE,
+				&CD3DX12_RESOURCE_DESC::Buffer(bytes), D3D12_RESOURCE_STATE_GENERIC_READ,
+				nullptr, IID_PPV_ARGS(upload.staging.ReleaseAndGetAddressOf())));
+			upload.capacity = bytes;
+		}
+		D3D12_SUBRESOURCE_DATA source = {};
+		source.pData = upload.pixels.data();
+		source.RowPitch = textures[id].width * 4;
+		source.SlicePitch = source.RowPitch * textures[id].height;
+		m_commandList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::Transition(
+			target, sampled, D3D12_RESOURCE_STATE_COPY_DEST));
+		UpdateSubresources(m_commandList.Get(), target, upload.staging.Get(), 0, 0, 1, &source);
+		m_commandList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::Transition(
+			target, D3D12_RESOURCE_STATE_COPY_DEST, sampled));
+		upload.pending = false;
+	}
+	dxrtRawInFlight.swap(dxrtRawRetired);
+}
+
+static void GL_ShutdownRawUploads()
+{
+	GL_RetireRawUploads();
+	for (auto* texture : dxrtRawRetired) tr_destroy_texture(renderer, texture);
+	dxrtRawRetired.clear();
+	dxrtRawUploads.clear();
 }

@@ -8,6 +8,7 @@
 #include "game.h"
 #include "ds_ui.h"
 #include "oe_vm.h"
+#include "../cgame_common/oe_dlc_menu.h"
 
 /* ---- data in the .mod ---- */
 #define MOD_STORE_TABLE        0x2e7a8u /* 29 x int32 {type, index, price, qty}; Menu.storeRecord = record*4 */
@@ -187,6 +188,23 @@ void Menus_showDetails(void *menus, int menuId, int item)
  * otherwise separate "Vibrate:" and "Sound:" rows. */
 static int selectOptions(Menu *menu, MenuSystem *ms, int item)
 {
+	if (ms->menuId == DS_VIDEO_TITLE_MENU || ms->menuId == DS_VIDEO_GAME_MENU) {
+		if (item == 0)
+			return ms->backMenu;
+		const int result = Options_select(item - 1);
+		if (result == 1) {
+			char label[sizeof ms->items[0].text];
+			Options_row(item - 1, label, sizeof label, ms->items[item].text2, sizeof ms->items[item].text2);
+			ms->dirty = 1;
+		} else if (result == 3) {
+			const int scroll = ms->scroll;
+			Menu_initMenu(menu, ms->menuId);
+			ms->selected = item;
+			ms->scroll = scroll;
+			ms->dirty = 1;
+		}
+		return ms->menuId;
+	}
 	Applet *app = menu->app;
 	Canvas *cv = menu->canvas;
 	Sound *snd = app->sound;
@@ -262,26 +280,14 @@ static int selectOptions(Menu *menu, MenuSystem *ms, int item)
 	if (item > volumeRow) {
 		/* port: the engine's settings after the game's rows (cgame_common/oe_options.c) */
 		int row = item - volumeRow - 1;
-        if(row==Options_count())return DS_HUD_MENU;
-        if(row==Options_count()+1) {
-            char value[8];
-            trap_Cvar_VariableStringBuffer("r_oeRTXrenderer",value,sizeof(value));
-            if (atoi(value)) {
-                trap_Cvar_Set("r_oeRTXrenderer", "0");
-                trap_Cvar_Set("r_renderer", "opengl");
-                strcpy(ms->items[item].text2, "Off");
-            } else {
-                trap_Cvar_Set("r_oeRTXrenderer", "1");
-                trap_Cvar_Set("r_renderer", "renderer_dx12_RTX");
-                strcpy(ms->items[item].text2, "On");
-            }
-            trap_Exec("vid_restart");
-            ms->dirty=1;
-            return 0;
-        }
-		if (Options_select(row)) {
+		if (row == Options_count())
+			return DS_HUD_MENU;
+		const int result = Options_select(row);
+		if (result == 2)
+			return ms->menuId == 9 ? DS_VIDEO_TITLE_MENU : DS_VIDEO_GAME_MENU;
+		if (result == 1) {
 			char label[sizeof ms->items[0].text];
-			Options_row(row, label, ms->items[item].text2);
+			Options_row(row, label, sizeof label, ms->items[item].text2, sizeof ms->items[item].text2);
 		}
 		ms->dirty = 1;
 		return ms->menuId;
@@ -653,8 +659,23 @@ int Menus_select(void *menus, int menuId, int item)
         DsGallery_open(item-1);return DS_GALLERY_VIEW;
     case DS_GALLERY_VIEW:return DS_GALLERY_MENU;
     /* ---- front end ---- */
+	case OE_MENU_DLC_INFO: return OE_MENU_DLC;
+	case OE_MENU_DLC: {
+		char command[32];
+		if (item <= 0) return 1;
+		{
+			int integrated;
+			OE_DLC_IS_INTEGRATED(item, integrated);
+			if (integrated) return OE_MENU_DLC_INFO;
+		}
+		App_snprintf(command, sizeof(command), "oe_dlc %d\n", item - 2);
+		trap_Exec(command);
+		return OE_MENU_DLC;
+	}
 	case 1: /* main menu */
 		switch (item) {
+		case 4:
+			return OE_MENU_DLC;
 		case 0:
 			if (Game_hasSaveData(menu->game))
 				return 8;
@@ -711,6 +732,8 @@ int Menus_select(void *menus, int menuId, int item)
 		return ms->backMenu;
 	case 9:
 	case 0x66:
+	case DS_VIDEO_TITLE_MENU:
+	case DS_VIDEO_GAME_MENU:
 		return selectOptions(menu, ms, item);
 	case 10: /* level statistics */
 		if (menu->canvas->creditsRunning != 0)
@@ -870,9 +893,27 @@ int Menus_select(void *menus, int menuId, int item)
 			return 0;
 		}
 	case 0xc9: /* change map */
+		if (action >= OE_CUSTOM_MAP_ENTRY) {
+			char name[OE_CUSTOM_MAP_NAME], command[OE_CUSTOM_MAP_NAME+8];
+			if (!trap_CustomMap(action-OE_CUSTOM_MAP_ENTRY,name,sizeof(name))) return 0xc9;
+			App_snprintf(command,sizeof(command),"oemap %s",name);
+			trap_Exec(command);
+			return 0;
+		}
+		if (action == OE_CUSTOM_MAP_PREVIOUS || action == OE_CUSTOM_MAP_NEXT) {
+			ms->customMapPage += action == OE_CUSTOM_MAP_PREVIOUS ? -OE_CUSTOM_MAP_PAGE_SIZE : OE_CUSTOM_MAP_PAGE_SIZE;
+			MenuSystem_setMenu(ms,0xc9);
+			return 0xc9;
+		}
 		if (item == 0)
 			return ms->backMenu;
 		if (item >= 1 && item <= 11) {
+			if (trap_CustomMap(-2,NULL,0)) {
+				char command[24];
+				App_snprintf(command,sizeof(command),"oemap %d",item);
+				trap_Exec(command);
+				return 0;
+			}
 			Canvas_loadMap(menu->canvas, MAP_FIRST + item - 1, 0);
 			return 0;
 		}

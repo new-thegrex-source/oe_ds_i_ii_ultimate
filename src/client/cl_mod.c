@@ -35,7 +35,8 @@ static void CL_ModCgameTest_f(void) {
 }
 void CL_ModCgameStart(int clientNum,int serverCommandSequence) {
     if(!Com_IsNetworkMod() || modCgame)return;
-    modCgame=VM_Create("cgame",CL_ModSyscalls,Cvar_VariableIntegerValue("vm_cgame"));
+    modCgame=VM_Create(Com_CoopModuleName("cgame"),
+        CL_ModSyscalls,Cvar_VariableIntegerValue("vm_cgame"));
     if(!modCgame){Com_Error(ERR_DROP,"Missing cgame module");return;}
     VM_Call(modCgame,CG_INIT,0,serverCommandSequence,clientNum);
     VM_Call(modCgame,CG_DRAW_ACTIVE_FRAME,cls.realtime,0,0);
@@ -47,7 +48,8 @@ void CL_ModCgameFrame(int serverTime) {
 void CL_ModStart(void) {
     CL_ModStop();
     Cmd_AddCommand("mod_cgame_test",CL_ModCgameTest_f);
-    modUi=VM_Create("ui",CL_ModSyscalls,Cvar_VariableIntegerValue("vm_ui"));
+    modUi=VM_Create(Com_CoopModuleName("ui"),
+        CL_ModSyscalls,Cvar_VariableIntegerValue("vm_ui"));
     if(!modUi){Com_Error(ERR_DROP,"Missing mod ui module");return;}
     if(VM_Call(modUi,UI_GETAPIVERSION)!=UI_API_VERSION){Com_Error(ERR_DROP,"Mod ui API mismatch");return;}
     VM_Call(modUi,UI_INIT,0);

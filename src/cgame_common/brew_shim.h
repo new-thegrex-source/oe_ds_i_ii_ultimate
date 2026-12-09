@@ -140,6 +140,7 @@ int IFILE_Seek(IFile *f, int seekType, int32_t pos);        /* SUCCESS / EFAILED
 /* ---- resources from the game's .bar (read by the engine) ---- */
 /* Decompressed resource bytes (owned by the cache; valid until Brew_shutdown). */
 const uint8_t *Brew_loadResource(int resId, size_t *size);
+void Brew_forgetResource(int resId);
 /* String resource from the .bar (ISHELL_LoadResString). O&E 1 keeps its settings in strings 1..9.
  * The phone returned AECHARs; the port returns the plain text. Returns its length, or 0 if missing. */
 int ISHELL_LoadResString(int resId, char *buf, int bufSize);

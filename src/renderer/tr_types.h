@@ -58,6 +58,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define IMGFLAG_REPEAT		0x0002		// tiling texture (else clamped to the edge)
 #define IMGFLAG_MIPMAP		0x0004
 #define RDF_OE2_LIVE_LIGHTS 0x0020
+#define RDF_OEDS_RTX_LIGHTS 0x0040
+#define RDF_OE_CUSTOM_WORLD 0x0080
+#define RDF_OE_AUTHORED_LIGHTS 0x0100
 #define RDF_OE2_LOW_CEILING 0x0010   // BREW scene ceiling at one tile
 #define RDF_HYPERSPACE		0x0004		// teleportation effect
 

@@ -713,7 +713,7 @@ static int useOrAttack(Canvas *canvas)
 
 		Entity_calcPosition(target, pos);
 		weapon = app->player->ce.weapon;
-		wi = &canvas->combat->weapons[weapon];
+		wi = OE2_PLAYER_WEAPON(weapon);
 		/* melee-only weapons can't reach a target further than one tile */
 		if (wi->rangeMax == 1 && wi->rangeMin == 1 && weapon != 4 && tileDistSq(0) < distSq)
 			victim = &app->game->entities[0];

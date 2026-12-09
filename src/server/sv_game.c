@@ -575,7 +575,8 @@ Called on a normal map change, not on a map_restart
 */
 void SV_InitGameProgs( void ) {
 	// load the dll or bytecode
-	gvm = VM_Create( "game", SV_GameSystemCalls, Cvar_VariableValue( "vm_game" ) );
+	gvm = VM_Create( Com_CoopModuleName("game"),
+		SV_GameSystemCalls, Cvar_VariableValue( "vm_game" ) );
 	if ( !gvm ) {
 		Com_Error( ERR_DROP, "Server needs game" ARCH_STRING DLL_EXT " or vm/game.qvm in the selected game directory" );
 	}

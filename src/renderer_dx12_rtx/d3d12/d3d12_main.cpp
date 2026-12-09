@@ -74,6 +74,7 @@ uint32_t									 m_cameraBufferSize = 0;
 bool raytracingDataInit = false;
 
 #include "d3d12_nvidia.cpp"
+#include "d3d12_framegen.cpp"
 static float nvidiaFovX, nvidiaFovY;
 
 void										 GL_WaitForPreviousFrame()
@@ -523,7 +524,7 @@ void GL_Init( HWND hwnd, HINSTANCE hinstance, int width, int height )
 
 	GL_InitClearPass( lightTexture );
 	GL_InitUI();
-	GL_InitCompositePass( albedoTexture, lightTexture, compositeStagingTexture, compositeTexture, uiTexture, aoTexture, dlssTexture );
+	GL_InitCompositePass( albedoTexture, lightTexture, compositeStagingTexture, compositeTexture, uiTexture, aoTexture, dlssTexture, sceneDepthTexture, motionTexture, temporalHistoryTexture, hudlessTexture );
 
 	DXGI_ADAPTER_DESC adapterDesc;
 	hardwareAdapter->GetDesc( &adapterDesc );
@@ -550,7 +551,36 @@ GL_BeginRendering
 */
 void GL_BeginRendering( int* x, int* y, int* width, int* height )
 {
+    BeginFrameGeneration();
+	static Uint64 previousStart = 0, frameTicks = 0, fenceTicks = 0;
+	static Uint64 maxFrameTicks = 0, maxFenceTicks = 0;
+	static unsigned frames = 0;
+	const bool profile = ri.Cvar_Get("r_dxrtProfile", "0", 0)->integer != 0;
+	const Uint64 start = profile ? SDL_GetPerformanceCounter() : 0;
 	GL_WaitForPreviousFrame();
+	const Uint64 fenceEnd = profile ? SDL_GetPerformanceCounter() : 0;
+	DXRT_RetireAtlasUploads();
+	GL_RetireRawUploads();
+	if (!profile) {
+		previousStart = frameTicks = fenceTicks = maxFrameTicks = maxFenceTicks = frames = 0;
+	} else {
+		if (previousStart) {
+			const Uint64 frame = start - previousStart;
+			const Uint64 fence = fenceEnd - start;
+			frameTicks += frame;
+			fenceTicks += fence;
+			maxFrameTicks = (std::max)(maxFrameTicks, frame);
+			maxFenceTicks = (std::max)(maxFenceTicks, fence);
+			if (++frames == 120) {
+				const double ms = 1000.0 / SDL_GetPerformanceFrequency();
+				Com_Printf("DXRT: frame %.2f ms avg / %.2f ms max, GPU fence %.2f ms avg / %.2f ms max\n",
+					frameTicks * ms / frames, maxFrameTicks * ms,
+					fenceTicks * ms / frames, maxFenceTicks * ms);
+				frameTicks = fenceTicks = maxFrameTicks = maxFenceTicks = frames = 0;
+			}
+		}
+		previousStart = start;
+	}
 	GL_UpdateUI();
 
 	*x = *y = 0;
@@ -608,7 +638,11 @@ extern bool g_clHwOnlyFrame;
 
 void GL_EndRendering()
 {
-    if (!nvidiaFrame.rayScene) ResetNvidiaHistory();
+	GL_FlushRawUploads();
+    if (!nvidiaFrame.rayScene) {
+        ResetNvidiaHistory();
+        SetFrameGeneration(false);
+    }
 	if (g_clHwOnlyFrame && !ri.Cvar_Get("r_useFXAA","0",CVAR_ARCHIVE)->integer) {
 		/* CL_Hw/OE rasterized scene: UI texture contains the final image (scene polys
 		 * + 2D overlays). Skip ray-output transitions, blur and composite; copy UI
@@ -639,6 +673,7 @@ void GL_EndRendering()
 			m_commandList->ResourceBarrier( 2, b );
 		}
 		m_commandList->CopyResource( m_renderTargets[m_frameIndex].Get(), uiTex->dx_resource );
+		DXRT_RecordScreenshot(m_renderTargets[m_frameIndex].Get(), D3D12_RESOURCE_STATE_COPY_DEST);
 		{
 			D3D12_RESOURCE_BARRIER b[2] = {};
 			b[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -655,8 +690,9 @@ void GL_EndRendering()
 		}
 		ThrowIfFailed( m_commandList->Close() );
 		ID3D12CommandList* ppCommandLists[] = { m_commandList.Get() };
-		m_commandQueue->ExecuteCommandLists( _countof( ppCommandLists ), ppCommandLists );
-		ThrowIfFailed( m_swapChain->Present( 0, 0 ) );
+		SubmitFrameGeneration(ppCommandLists, _countof(ppCommandLists));
+		DXRT_CompleteScreenshot();
+		PresentFrameGeneration();
 		return;
 	}
 
@@ -685,10 +721,21 @@ void GL_EndRendering()
             nvidiaHistory = nvidiaFrame.upscaled;
         }
 #endif
+        if (nvidiaFrame.temporal) {
+            GL_TemporalPass(m_commandList.Get(), m_commandAllocator.Get(), dlssTexture,
+                temporalHistoryTexture, nvidiaHistory, nvidiaFrame.jitterX, nvidiaFrame.jitterY,
+                nvidiaFrame.width, nvidiaFrame.height, nvidiaFrame.x, nvidiaFrame.y,
+                nvidiaFrame.viewWidth, nvidiaFrame.viewHeight);
+            nvidiaHistory = nvidiaFrame.upscaled = true;
+        }
+        const bool frameGeneration = PrepareFrameGeneration();
         GL_CompositePass(albedoTexture, lightTexture, compositeStagingTexture, compositeTexture,
-            m_commandList.Get(), m_commandAllocator.Get(), nvidiaFrame.ao, nvidiaFrame.dlss,
+            m_commandList.Get(), m_commandAllocator.Get(), nvidiaFrame.ao, nvidiaFrame.Scaled(),
             nvidiaFrame.upscaled, nvidiaFrame.width, nvidiaFrame.height,
-            nvidiaFrame.x, nvidiaFrame.y, nvidiaFrame.viewWidth, nvidiaFrame.viewHeight);
+            nvidiaFrame.x, nvidiaFrame.y, nvidiaFrame.viewWidth, nvidiaFrame.viewHeight,
+            hudlessTexture, frameGeneration);
+        if (frameGeneration)
+            TagFrameGeneration(hudlessTexture, uiTexture);
         nvidiaFrame = {};
 
 		{
@@ -725,16 +772,18 @@ void GL_EndRendering()
 	}
 
 	// Indicate that the back buffer will now be used to present.
+	DXRT_RecordScreenshot(m_renderTargets[m_frameIndex].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
 	m_commandList->ResourceBarrier( 1, &CD3DX12_RESOURCE_BARRIER::Transition( m_renderTargets[m_frameIndex].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT ) );
 
 	ThrowIfFailed( m_commandList->Close() );
 
 	// Execute the command list.
 	ID3D12CommandList* ppCommandLists[] = { m_commandList.Get() };
-	m_commandQueue->ExecuteCommandLists( _countof( ppCommandLists ), ppCommandLists );
+	SubmitFrameGeneration(ppCommandLists, _countof(ppCommandLists));
+	DXRT_CompleteScreenshot();
 
 	// Present the frame.
-	ThrowIfFailed( m_swapChain->Present( 0, 0 ) );
+	PresentFrameGeneration();
 }
 
 void GL_Bind( int texnum )
@@ -962,14 +1011,24 @@ void GL_Render( float x, float y, float z, vec3_t viewaxis[3] )
     nvidiaFovY = fov_y;
     const bool id4 = DXRT_IdTech4LightingActive();
     PrepareNvidiaFrame(id4, tr.dxr_refdef.x, tr.dxr_refdef.y, tr.dxr_refdef.width, tr.dxr_refdef.height);
+    static vec3_t previousOrigin, previousForward;
+    static int previousViewport[4];
+    const int viewport[] = { tr.dxr_refdef.x, tr.dxr_refdef.y, tr.dxr_refdef.width, tr.dxr_refdef.height };
     if (nvidiaHistory) {
-        const auto origin = DirectX::XMVectorSet(x, y, z, 1);
-        const auto prevEye = DirectX::XMVector4Transform(origin, previousNvidiaViewProjection);
-        if (std::abs(DirectX::XMVectorGetW(prevEye)) > 96.0f) ResetNvidiaHistory();
+        vec3_t movement;
+        VectorSubtract(vieworg, previousOrigin, movement);
+        if (DotProduct(movement, movement) > 96.0f * 96.0f ||
+            DotProduct(viewaxis[0], previousForward) < 0.6f ||
+            memcmp(viewport, previousViewport, sizeof(viewport)) != 0)
+            ResetNvidiaHistory();
     }
+    VectorCopy(vieworg, previousOrigin);
+    VectorCopy(viewaxis[0], previousForward);
+    memcpy(previousViewport, viewport, sizeof(viewport));
     const auto viewProjection = DirectX::XMMatrixMultiply(matrices[0], matrices[1]);
     matrices[4] = nvidiaHistory ? previousNvidiaViewProjection : viewProjection;
     matrices[5] = viewProjection;
+    SetFrameGenerationCamera(matrices[0], matrices[1], matrices[5], matrices[4], fov_x, fov_y);
     previousNvidiaViewProjection = viewProjection;
 
 	// Raytracing has to do the contrary of rasterization: rays are defined in
@@ -1011,13 +1070,17 @@ void GL_Render( float x, float y, float z, vec3_t viewaxis[3] )
 	frameData[9]  = 800.0f;
 	frameData[10] = 0;
 	frameData[12] = DXRT_IdTech4LightingActive() ? 1.0f : 0.0f;
-    frameData[14] = (tr.dxr_refdef.rdflags & RDF_OE2_LIVE_LIGHTS) ? 1.0f : 0.0f;
+    const int lightingFlags = tr.dxr_refdef.rdflags;
+    const bool dsWorld = (lightingFlags & RDF_OEDS_RTX_LIGHTS) != 0;
+    frameData[14] = (lightingFlags & (RDF_OE2_LIVE_LIGHTS | RDF_OE_AUTHORED_LIGHTS | RDF_OEDS_RTX_LIGHTS)) ? 1.0f : 0.0f;
     const bool darkMode = ri.Cvar_Get("r_oeDarkMode", "0", CVAR_ARCHIVE)->integer != 0;
-    frameData[13] = frameData[12] && frameData[14] && darkMode ? 1.0f : 0.0f;
+    // Keep some ambient visibility in DS dungeons, where the OE2 lantern is unavailable.
+    const float darkAmbient = dsWorld ? 0.16f : 0.03f;
+    frameData[13] = frameData[12] && frameData[14] && darkMode ? darkAmbient : 0.0f;
     const bool oe2 = !Q_stricmp(ri.Cvar_Get("fs_game", "", 0)->string, "oe2");
     const int rtxQuality = ri.Cvar_Get("r_oeRTXLightingQuality", "3", CVAR_ARCHIVE)->integer;
     const float quality = rtxQuality >= 1 && rtxQuality <= 4 ? (float)rtxQuality : 3.0f;
-    frameData[15] = !oe2 ? 3.0f : (darkMode ? quality : 0.0f);
+    frameData[15] = dsWorld ? quality : !oe2 ? 3.0f : (darkMode ? quality : 0.0f);
 	//}
 
 	if (frameData[12]) {
@@ -1029,9 +1092,10 @@ void GL_Render( float x, float y, float z, vec3_t viewaxis[3] )
     nvidiaConstants[1] = nvidiaFrame.jitterY;
     nvidiaConstants[2] = float(glConfig.vidWidth);
     nvidiaConstants[3] = float(glConfig.vidHeight);
-    nvidiaConstants[4] = nvidiaFrame.dlss ? 1.0f : 0.0f;
+    nvidiaConstants[4] = nvidiaFrame.Scaled() ? 1.0f : 0.0f;
     nvidiaConstants[5] = nvidiaHistory ? 1.0f : 0.0f;
-    nvidiaConstants[6] = nvidiaFrame.useAo || nvidiaFrame.dlss ? 1.0f : 0.0f;
+    nvidiaConstants[6] = nvidiaFrame.useAo || nvidiaFrame.Scaled() ? 1.0f : 0.0f;
+    nvidiaConstants[7] = DXRT_WorldSpriteDepth() || (tr.dxr_refdef.rdflags & RDF_OE_CUSTOM_WORLD) ? 1.0f : 0.0f;
     // Copy the matrix contents
 	uint8_t* pData;
 	ThrowIfFailed( m_cameraBuffer->Map( 0, nullptr, ( void** )&pData ) );
@@ -1086,14 +1150,14 @@ void GL_Render( float x, float y, float z, vec3_t viewaxis[3] )
     auto depthBarrier = CD3DX12_RESOURCE_BARRIER::Transition(modelDepthTexture->dx_resource,
         shaderRead,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     m_commandList->ResourceBarrier(1,&depthBarrier);
-    if (nvidiaFrame.useAo || nvidiaFrame.dlss)
+    if (nvidiaFrame.useAo || nvidiaFrame.Scaled())
         NvidiaBarrier(sceneDepthTexture->dx_resource, nvidiaShaderRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    if (nvidiaFrame.dlss)
+    if (nvidiaFrame.Scaled())
         NvidiaBarrier(motionTexture->dx_resource, nvidiaShaderRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     m_commandList->DispatchRays(&desc);
-    if (nvidiaFrame.useAo || nvidiaFrame.dlss)
+    if (nvidiaFrame.useAo || nvidiaFrame.Scaled())
         NvidiaBarrier(sceneDepthTexture->dx_resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nvidiaShaderRead);
-    if (nvidiaFrame.dlss)
+    if (nvidiaFrame.Scaled())
         NvidiaBarrier(motionTexture->dx_resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nvidiaShaderRead);
     depthBarrier = CD3DX12_RESOURCE_BARRIER::Transition(modelDepthTexture->dx_resource,
         D3D12_RESOURCE_STATE_UNORDERED_ACCESS,shaderRead);

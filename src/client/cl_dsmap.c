@@ -24,6 +24,7 @@ version.
 // the map's wall lines (oe_dsWalk) or flying; the DS game itself is not here yet.
 
 #include "client.h"
+#include "../qcommon/qfiles.h"
 
 #include <stdio.h>
 
@@ -149,6 +150,7 @@ static struct {
 
 // the game module's view (OE_TRAP_DS_MAP, OE_TRAP_DS_SPRITES): its map, its sprites instead of the .bsp's
 static qboolean		dsModuleMap;
+static qboolean		dsNamedBsp;
 static dsSprite_t	*dsModuleSprites;
 static int			dsNumModuleSprites;
 static dsDoor_t		*dsModuleDoors;
@@ -569,6 +571,27 @@ static const dsTex_t *DS_ShaderTex( int sh ) {
 	return sh >= 0 && sh < ds.numShaders && ds.shaders[sh].tex < ds.numTex ? &ds.tex[ds.shaders[sh].tex] : NULL;
 }
 
+/* A converted DS .proc uses the DS display-list shader ID in tile_N. */
+qboolean CL_DsWorldTextureOverride( int tile, refDsTexture_t *texture ) {
+	const dsTex_t *tex;
+	const char *path;
+	int sh;
+
+	if ( Q_stricmp( Cvar_VariableString( "fs_game" ), "oeds" ) || dsBrewMode ||
+	     !DS_OpenRom() || !DS_LoadTextures() ) return qfalse;
+	sh = DS_ShaderIndex( tile, 0 );
+	tex = DS_ShaderTex( sh );
+	if ( !tex || !(path = OE_DsTexelOverride( ds.shaders[sh].tex, ds.shaders[sh].pal )) )
+		return qfalse;
+
+	Q_strncpyz( texture->path, path, sizeof(texture->path) );
+	texture->width = tex->w;
+	texture->height = tex->h;
+	texture->paddedWidth = 8 << tex->sLog;
+	texture->paddedHeight = 8 << tex->tLog;
+	return qtrue;
+}
+
 /* one RGB555 palette colour as RGB */
 static void DS_PalColor( int pal, int index, byte *out ) {
 	int start = pal > 0 && pal <= ds.numPal ? ds.palEnd[pal - 1] : 0, end = pal < ds.numPal ? ds.palEnd[pal] : start;
@@ -579,14 +602,103 @@ static void DS_PalColor( int pal, int index, byte *out ) {
 	out[2] = (byte)( ( ( c >> 10 ) & 31 ) * 255 / 31 );
 }
 
+static void DS_DecodeTexel(const dsTex_t *t, int palette, const byte *px, int pxSize,
+                           int i, qboolean clearZero, byte *o) {
+	int v, a = 255;
+	switch ( t->fmt ) {
+	case 1:		// A3I5
+		v = i < pxSize ? px[i] : 0;
+		DS_PalColor( palette, v & 31, o );
+		a = ( v >> 5 ) * 255 / 7;
+		break;
+	case 2:		// 4 colours
+		v = i / 4 < pxSize ? ( px[i / 4] >> ( ( i & 3 ) * 2 ) ) & 3 : 0;
+		DS_PalColor( palette, v, o );
+		a = v == 0 && ( clearZero ) ? 0 : 255;
+		break;
+	case 3:		// 16 colours
+		v = i / 2 < pxSize ? ( px[i / 2] >> ( ( i & 1 ) * 4 ) ) & 15 : 0;
+		DS_PalColor( palette, v, o );
+		a = v == 0 && ( clearZero ) ? 0 : 255;
+		break;
+	case 4:		// 256 colours
+		v = i < pxSize ? px[i] : 0;
+		DS_PalColor( palette, v, o );
+		a = v == 0 && ( clearZero ) ? 0 : 255;
+		break;
+	case 6:		// A5I3
+		v = i < pxSize ? px[i] : 0;
+		DS_PalColor( palette, v & 7, o );
+		a = ( v >> 3 ) * 255 / 31;
+		break;
+	case 7:		// direct colour
+		v = i * 2 + 1 < pxSize ? DS_U16( px + i * 2 ) : 0;
+		o[0] = (byte)( ( v & 31 ) * 255 / 31 );
+		o[1] = (byte)( ( ( v >> 5 ) & 31 ) * 255 / 31 );
+		o[2] = (byte)( ( ( v >> 10 ) & 31 ) * 255 / 31 );
+		a = ( v & 0x8000 ) ? 255 : 0;
+		break;
+	default:	// 4x4 compressed: not used by the game
+		o[0] = o[2] = 255, o[1] = 0;
+		break;
+	}
+	o[3] = (byte)a;
+}
+
+int CL_DsEditorImage(int tile, int frame, byte *rgba, int capacity,
+                     int *width, int *height, float *worldWidth, float *worldHeight) {
+	const dsTex_t *t;
+	const dsShader_t *shader;
+	const char *override;
+	byte *px;
+	int sh, pxSize, x, y, bytes;
+	if (dsBrewMode || !DS_OpenRom() || !DS_LoadTextures())
+		return 0;
+	sh = DS_ShaderIndex(tile, frame);
+	t = DS_ShaderTex(sh);
+	if (!t || t->w < 1 || t->h < 1)
+		return 0;
+	*worldWidth = (t->w - 1) * (t->big ? 2.0f / 3.0f : 1.0f);
+	*worldHeight = (t->h - 1) * (t->big ? 2.0f / 3.0f : 1.0f);
+	shader = &ds.shaders[sh];
+	override = OE_DsTexelOverride(shader->tex, shader->pal);
+	if (override) {
+		byte *image = CL_LoadImageRGBA(override, width, height);
+		if (image) {
+			bytes = *width * *height * 4;
+			if (rgba && capacity >= bytes)
+				Com_Memcpy(rgba, image, bytes);
+			Z_Free(image);
+			return bytes;
+		}
+	}
+	if (t->start >= t->end || t->end > ds.texelsSize)
+		return 0;
+	*width = t->w;
+	*height = t->h;
+	bytes = t->w * t->h * 4;
+	if (!rgba || capacity < bytes)
+		return bytes;
+	px = DS_Lz10(ds.texels + t->start, t->end - t->start, &pxSize);
+	if (!px)
+		return 0;
+	for (y = 0; y < t->h; ++y)
+		for (x = 0; x < t->w; ++x)
+			DS_DecodeTexel(t, shader->pal, px, pxSize, (t->h - 1 - y) * t->w + x,
+			               tile < 0x101, rgba + (y * t->w + x) * 4);
+	free(px);
+	return bytes;
+}
+
 /* PNG exports are top-down (the native DS texel rows run bottom-up).
  * Pad to the hardware dimensions before mirroring, leaving the original UVs intact. */
-static qboolean DS_UploadOverride( const dsMat_t *m ) {
+static qboolean DS_UploadOverride( const dsMat_t *m, qboolean *emissive ) {
     const dsShader_t *sh = &ds.shaders[m->sh];
     const dsTex_t *t = DS_ShaderTex(m->sh);
     const char *path = !dsBrewMode ? OE_DsTexelOverride(sh->tex, sh->pal) : NULL;
-    byte *original, *rgba;
-    int ow, oh, bw, bh, w, h, x, y, flags;
+    byte *original, *rgba, *emission = NULL;
+    int ow, oh, bw, bh, w, h, x, y, flags, pitch;
+    int emissionW, emissionH;
     if (!path || !t || t->w <= 0 || t->h <= 0) return qfalse;
     original = CL_LoadImageRGBA(path, &ow, &oh);
     if (!original) {
@@ -601,34 +713,61 @@ static qboolean DS_UploadOverride( const dsMat_t *m ) {
         Z_Free(original);
         return qfalse;
     }
-    rgba = Hunk_AllocateTempMemory(w * h * 4);
+    if (w <= 4096 && Cvar_VariableIntegerValue("r_dx12RTXActive")) {
+        char stem[MAX_QPATH];
+        char map[MAX_QPATH];
+        COM_StripExtension(path, stem, sizeof(stem));
+        Com_sprintf(map, sizeof(map), "%s_emissive.png", stem);
+        if (FS_ReadFile(map, NULL) > 0)
+            emission = CL_LoadImageRGBA(map, &emissionW, &emissionH);
+        if (emission && (emissionW <= 0 || emissionH <= 0)) {
+            Z_Free(emission);
+            emission = NULL;
+        }
+    }
+    *emissive = emission ? qtrue : qfalse;
+    pitch = emission ? 2 * w : w;
+    rgba = Hunk_AllocateTempMemory(pitch * h * 4);
     for (y = 0; y < h; y++) {
         int sy = y < bh ? y : 2 * bh - 1 - y;
+        byte *row = rgba + y * pitch * 4;
         if (sy >= oh) sy = oh - 1;
         for (x = 0; x < w; x++) {
             int sx = x < bw ? x : 2 * bw - 1 - x;
+            int imageY = oh - 1 - sy;
             if (sx >= ow) sx = ow - 1;
-            Com_Memcpy(rgba + (y*w+x)*4, original + ((oh-1-sy)*ow+sx)*4, 4);
+            Com_Memcpy(row + x * 4, original + (imageY * ow + sx) * 4, 4);
+            if (emission) {
+                const byte *pixel = emission + ((imageY * emissionH / oh) * emissionW +
+                    sx * emissionW / ow) * 4;
+                Com_Memcpy(row + (w + x) * 4, pixel, 4);
+            }
         }
     }
     flags = Cvar_VariableIntegerValue("oe_hwFilter") ? IMGFLAG_MIPMAP : IMGFLAG_NEAREST;
     if (m->variant & DS_V_REPEAT) flags |= IMGFLAG_REPEAT;
-    re.UploadImageEx(va("*ds/%d/%d", m->sh, m->variant), rgba, w, h, flags);
+    re.UploadImageEx(va("*ds/%d/%d%s", m->sh, m->variant, emission ? "/emissive" : ""),
+        rgba, pitch, h, flags);
     Com_DPrintf("DS texture override: TEX%d_PAL%d -> %s (%dx%d)\n", sh->tex, sh->pal, path, w, h);
     Hunk_FreeTempMemory(rgba);
+    if (emission) {
+        Com_DPrintf("DS emissive map: TEX%d_PAL%d\n", sh->tex, sh->pal);
+        Z_Free(emission);
+    }
     Z_Free(original);
     return qtrue;
 }
 
 /* decodes the material's texture (native NDS texels) into an image of the hardware size
  * (8 << sLog by 8 << tLog, doubled where mirrored) and uploads it */
-static void DS_UploadTexture( const dsMat_t *m ) {
+static void DS_UploadTexture( const dsMat_t *m, qboolean *emissive ) {
 	const dsShader_t	*sh = &ds.shaders[m->sh];
 	const dsTex_t		*t = DS_ShaderTex( m->sh );
 	byte				*px = NULL, *rgba;
 	int					pxSize = 0, bw, bh, x, y, flags;
 
-    if (DS_UploadOverride(m)) return;
+    *emissive = qfalse;
+    if (DS_UploadOverride(m, emissive)) return;
     if(dsBrewMode && sh->key/16<4096 && brewSources[sh->key/16]>=0){
         const char *override=OE_TexelOverride(OE_HWSRC(OE_HWSRC_WALL,brewSources[sh->key/16]));
         int ow,oh;byte *original=override?CL_LoadImageRGBA(override,&ow,&oh):NULL;
@@ -649,7 +788,6 @@ static void DS_UploadTexture( const dsMat_t *m ) {
 		for ( x = 0; x < m->imgW; x++ ) {
 			byte	*o = rgba + ( y * m->imgW + x ) * 4;
 			int		sx = x < bw ? x : 2 * bw - 1 - x, sy = y < bh ? y : 2 * bh - 1 - y;
-			int		i, v, a = 255;
 
 			if ( !px || !t ) {
 				o[0] = o[2] = 255, o[1] = 0, o[3] = 255;
@@ -663,45 +801,8 @@ static void DS_UploadTexture( const dsMat_t *m ) {
 			if ( sx >= t->w ) {
 				sx = t->w - 1;
 			}
-			i = sy * t->w + sx;
-			switch ( t->fmt ) {
-			case 1:		// A3I5
-				v = i < pxSize ? px[i] : 0;
-				DS_PalColor( sh->pal, v & 31, o );
-				a = ( v >> 5 ) * 255 / 7;
-				break;
-			case 2:		// 4 colours
-				v = i / 4 < pxSize ? ( px[i / 4] >> ( ( i & 3 ) * 2 ) ) & 3 : 0;
-				DS_PalColor( sh->pal, v, o );
-				a = v == 0 && ( m->variant & DS_V_CLEAR0 ) ? 0 : 255;
-				break;
-			case 3:		// 16 colours
-				v = i / 2 < pxSize ? ( px[i / 2] >> ( ( i & 1 ) * 4 ) ) & 15 : 0;
-				DS_PalColor( sh->pal, v, o );
-				a = v == 0 && ( m->variant & DS_V_CLEAR0 ) ? 0 : 255;
-				break;
-			case 4:		// 256 colours
-				v = i < pxSize ? px[i] : 0;
-				DS_PalColor( sh->pal, v, o );
-				a = v == 0 && ( m->variant & DS_V_CLEAR0 ) ? 0 : 255;
-				break;
-			case 6:		// A5I3
-				v = i < pxSize ? px[i] : 0;
-				DS_PalColor( sh->pal, v & 7, o );
-				a = ( v >> 3 ) * 255 / 31;
-				break;
-			case 7:		// direct colour
-				v = i * 2 + 1 < pxSize ? DS_U16( px + i * 2 ) : 0;
-				o[0] = (byte)( ( v & 31 ) * 255 / 31 );
-				o[1] = (byte)( ( ( v >> 5 ) & 31 ) * 255 / 31 );
-				o[2] = (byte)( ( ( v >> 10 ) & 31 ) * 255 / 31 );
-				a = ( v & 0x8000 ) ? 255 : 0;
-				break;
-			default:	// 4x4 compressed: not used by the game
-				o[0] = o[2] = 255, o[1] = 0;
-				break;
-			}
-			o[3] = (byte)a;
+			DS_DecodeTexel(t, sh->pal, px, pxSize, sy * t->w + sx,
+			               (m->variant & DS_V_CLEAR0) != 0, o);
 		}
 	}
 	free( px );
@@ -736,10 +837,12 @@ static qhandle_t DS_MatShader( dsMat_t *m ) {
 			va( "{ cull %s nopicmip { map $whiteimage %s } }", culls[m->cull], stages[m->blend] ) );
 		return m->shader;
 	}
-	DS_UploadTexture( m );
-	m->shader = re.RegisterShaderText( va( "*ds/%d/%d/%d/%d", m->sh, m->variant, m->blend, m->cull ),
-		va( "{ cull %s nopicmip { %s *ds/%d/%d %s } }", culls[m->cull], ( m->variant & DS_V_REPEAT ) ? "map" : "clampMap",
-			m->sh, m->variant, stages[m->blend] ) );
+	qboolean emissive;
+	DS_UploadTexture( m, &emissive );
+	const char *suffix = emissive ? "/emissive" : "";
+	m->shader = re.RegisterShaderText( va( "*ds/%d/%d%s/%d/%d", m->sh, m->variant, suffix, m->blend, m->cull ),
+		va( "{ cull %s nopicmip { %s *ds/%d/%d%s %s } }", culls[m->cull], ( m->variant & DS_V_REPEAT ) ? "map" : "clampMap",
+			m->sh, m->variant, suffix, stages[m->blend] ) );
 	return m->shader;
 }
 
@@ -1172,6 +1275,13 @@ static dsMat_t *DS_DynMaterial( int sh, unsigned param, int alpha, int cull ) {
 
 /* a sprite program's 0x1c: what the bound texture or model is drawn as. The textures of
  * sprites are stored bottom row first: the top of a quad is t = height - 1 */
+static struct {
+	qboolean used;
+	int shader;
+	unsigned param;
+} *dsModelExport;
+static qboolean dsExportUsedModel;
+
 static void DS_ProgDraw( int kind, const float *m, int sh, unsigned param, const byte *color, int alpha, int cull,
 		const vec3_t right ) {
 	const dsTex_t	*t = DS_ShaderTex( sh );
@@ -1189,6 +1299,14 @@ static void DS_ProgDraw( int kind, const float *m, int sh, unsigned param, const
 		if ( !ds.models || kind >= ds.numModels || ds.modelOfs[kind] >= ds.modelOfs[kind + 1] ||
 			ds.modelOfs[kind + 1] > ds.modelsSize ) {
 			return;
+		}
+		if (dsModelExport) {
+			dsExportUsedModel=qtrue;
+			if (!dsModelExport[kind].used) {
+				dsModelExport[kind].used=qtrue;
+				dsModelExport[kind].shader=sh;
+				dsModelExport[kind].param=param;
+			}
 		}
 		pool.mats = ds.dyn;
 		pool.num = &ds.numDyn;
@@ -1420,7 +1538,7 @@ static void DS_Billboard( const dsSprite_t *s, int sh, const byte *light, const 
 
 /* a map sprite, as Render_drawSprite: the shader of its tile and frame runs its program from the
  * sprite's place and turn; without one it is a billboard */
-static void DS_DrawSprite( const dsSprite_t *s, int time, const vec3_t right ) {
+static void DS_DrawSprite( const dsSprite_t *s, int time, const vec3_t right, qboolean rtx ) {
 	int			tile = s->info & 0xff, sh;
 	byte		light[3];
 	float		base[16];
@@ -1433,11 +1551,12 @@ static void DS_DrawSprite( const dsSprite_t *s, int time, const vec3_t right ) {
 		return;
 	}
 	if ( !ds.shaders[sh].progLen ) {
-		DS_LightAt( (float)s->x, (float)s->y, light );
+		if (rtx) light[0] = light[1] = light[2] = 255;
+		else DS_LightAt( (float)s->x, (float)s->y, light );
 		DS_Billboard( s, sh, light, right );
 		return;
 	}
-	if ( ds.shaders[sh].flag & 1 ) {
+	if ( !rtx && (ds.shaders[sh].flag & 1) ) {
 		DS_LightAt( (float)s->x, (float)s->y, light );
 	} else {
 		light[0] = light[1] = light[2] = 255;
@@ -1458,7 +1577,7 @@ static void DS_DrawSprite( const dsSprite_t *s, int time, const vec3_t right ) {
 /* a moving line (door, gate) as DS 0x0204b3c4: an upright quad along the line, 64 units high
  * (128 with flag 0x10000), the texture of shader 0x101 + its byte (64 texels across, its rows
  * bottom first), lit from the map's light at its middle */
-static void DS_DrawDoor( const dsDoor_t *d ) {
+static void DS_DrawDoor( const dsDoor_t *d, qboolean rtx ) {
 	int			sh = DS_ShaderIndex( d->tex + 0x101, 0 );
 	float		h = ( d->flags & 0x10000 ) ? 128.0f : 64.0f, st[4][2];
 	byte		light[3];
@@ -1472,7 +1591,8 @@ static void DS_DrawDoor( const dsDoor_t *d ) {
 	if ( !mat ) {
 		return;
 	}
-	DS_LightAt( ( d->x1 + d->x2 ) / 2, ( d->y1 + d->y2 ) / 2, light );
+	if (rtx) light[0] = light[1] = light[2] = 255;
+	else DS_LightAt( ( d->x1 + d->x2 ) / 2, ( d->y1 + d->y2 ) / 2, light );
 	VectorSet( p[0], d->x1, d->y1, h );
 	VectorSet( p[1], d->x1, d->y1, 0 );
 	VectorSet( p[2], d->x2, d->y2, 0 );
@@ -1515,6 +1635,7 @@ static void DS_FreeMap( void ) {
 	ds.numMats = ds.numDyn = ds.numTris = ds.numLeaves = ds.numSprites = ds.numWalls = 0;
 	ds.hasLight = qfalse;
 	ds.map[0] = 0;
+	dsNamedBsp = qfalse;
 }
 
 /* "m01" -> "map_m01" */
@@ -1629,10 +1750,12 @@ static qboolean DS_ParseBsp( const byte *b, int size ) {
 /* loads maps/<name>.bsp, maps/<name>.lz (the leaves' geometry) and maps/<name>.light */
 static qboolean DS_LoadMap( const char *arg ) {
 	char		name[MAX_QPATH];
+	char		bspPath[MAX_QPATH];
 	byte		*bsp, *raw, *lz, *light;
 	int			bspSize = 0, rawSize = 0, lzSize = 0, lightSize = 0, o = 0;
 	dsPool_t	pool;
 	dsRun_t		run;
+	qboolean	named = qfalse;
 
 	/* arg may point into va()'s rotating buffers. Texture loading also uses
 	 * va(), so preserve the map name before loading any resources. */
@@ -1640,7 +1763,14 @@ static qboolean DS_LoadMap( const char *arg ) {
 	if ( (!dsBrewMode && !DS_OpenRom()) || !DS_LoadTextures() ) {
 		return qfalse;
 	}
-	bsp = DS_LoadFile( va( "maps/%s.bsp", name ), &bspSize );
+	Com_sprintf(bspPath,sizeof(bspPath),"maps/%s.bsp",name);
+	if ( !dsBrewMode && (bspSize = OE_ReadNamedDsBSP(bspPath, NULL, 0)) > 0 ) {
+		named = qtrue;
+		bsp = malloc(bspSize);
+		if ( bsp ) OE_ReadNamedDsBSP(bspPath, bsp, bspSize);
+	} else {
+		bsp = DS_LoadFile(bspPath,&bspSize);
+	}
 	raw = DS_LoadStored( va( "maps/%s.lz", name ), &rawSize );
 	lz = raw ? DS_Lz10( raw, rawSize, &lzSize ) : NULL;
 	free( raw );
@@ -1659,6 +1789,7 @@ static qboolean DS_LoadMap( const char *arg ) {
 		return qfalse;
 	}
 	Q_strncpyz( ds.map, name, sizeof( ds.map ) );
+	dsNamedBsp = named;
 	light = DS_LoadFile( va( "maps/%s.light", name ), &lightSize );
 	if ( light && lightSize >= (int)sizeof( ds.light ) ) {
 		Com_Memcpy( ds.light, light, sizeof( ds.light ) );
@@ -1709,7 +1840,7 @@ THE VIEW
 */
 
 /* the map's triangles and its sprites into the scene (cl_hw.c's free camera draws it) */
-void CL_DsAddScene( vec3_t viewAxis[3] ) {
+void CL_DsAddSceneAt( vec3_t viewAxis[3], qboolean dynamicOnly, const vec3_t offset ) {
 	vec3_t	right;
 	int		i;
 
@@ -1721,35 +1852,53 @@ void CL_DsAddScene( vec3_t viewAxis[3] ) {
 	VectorNormalize( right );
 	if ( oe_dsSprites->integer && dsModuleMap ) {
 		for ( i = 0; i < dsNumModuleSprites; i++ ) {
-			DS_DrawSprite( &dsModuleSprites[i], cls.realtime, right );
+			DS_DrawSprite( &dsModuleSprites[i], cls.realtime, right, dynamicOnly );
 		}
 	} else if ( oe_dsSprites->integer ) {
 		for ( i = 0; i < ds.numSprites; i++ ) {
-			DS_DrawSprite( &ds.sprites[i], cls.realtime, right );
+			DS_DrawSprite( &ds.sprites[i], cls.realtime, right, dynamicOnly );
 		}
 		for ( i = 0; i < ds.numDoorModels; i++ ) {
-			DS_DrawSprite( &ds.doorModels[i], cls.realtime, right );
+			DS_DrawSprite( &ds.doorModels[i], cls.realtime, right, dynamicOnly );
 		}
 	}
 	// the doors: where the game module has them, else as the .bsp places them
 	if ( dsModuleMap ) {
 		for ( i = 0; i < dsNumModuleDoors; i++ ) {
-			DS_DrawDoor( &dsModuleDoors[i] );
+			DS_DrawDoor( &dsModuleDoors[i], dynamicOnly );
 		}
 	} else {
 		for ( i = 0; i < ds.numDoors; i++ ) {
-			DS_DrawDoor( &ds.doors[i] );
+			DS_DrawDoor( &ds.doors[i], dynamicOnly );
 		}
 	}
 
-	for ( i = 0; i < ds.numMats + ds.numDyn; i++ ) {
+	for ( i = dynamicOnly ? ds.numMats : 0; i < ds.numMats + ds.numDyn; i++ ) {
 		dsMat_t		*m = i < ds.numMats ? &ds.mats[i] : &ds.dyn[i - ds.numMats];
 		qhandle_t	sh;
 		if ( m->numVerts < 3 || !( sh = DS_MatShader( m ) ) ) {
 			continue;
 		}
+		if (offset) {
+			int j;
+			for (j=0; j<m->numVerts; ++j) VectorAdd(m->verts[j].xyz,offset,m->verts[j].xyz);
+		}
 		re.AddPolyToScene( sh, 3, m->verts, m->numVerts / 3 );
 	}
+}
+
+void CL_DsAddScene( vec3_t viewAxis[3], qboolean dynamicOnly ) {
+	CL_DsAddSceneAt(viewAxis,dynamicOnly,NULL);
+}
+
+void CL_DsAssetsChanged( void ) {
+	DS_FreeMap();
+	DS_FreeTextures();
+	ds.romOk=qfalse;
+	ds.map[0]=0;
+	dsModuleMap=dsNamedBsp=dsBrewMode=qfalse;
+	brewLoadedMap=brewFailedMap=-1;
+	dsModelOverrideListReady=qfalse;
 }
 
 void CL_DsTexturesChanged( void ) {
@@ -1902,8 +2051,28 @@ int CL_DsFile( const char *path, void *buf, int size ) {
 	byte	*data;
 	int		n = 0;
 
+	if (!dsBrewMode && !Q_stricmpn(path, "strings/English/map_", 20)) {
+		char stem[MAX_QPATH];
+		void *file = NULL;
+		COM_StripExtension(path + 16, stem, sizeof(stem));
+		n = FS_ReadFile(va("dialogs/oeds_%s.strings", stem), &file);
+		if (n > 0 && n <= 32767 && file && ((byte *)file)[n - 1] == 0) {
+			if (buf && size >= n) Com_Memcpy(buf, file, n);
+			FS_FreeFile(file);
+			return n;
+		}
+		if (file) FS_FreeFile(file);
+	}
+
 	if ( !DS_OpenRom() || !( data = DS_LoadFile( path, &n ) ) ) {
 		return -1;
+	}
+	if (!dsBrewMode && !Q_stricmpn(path, "maps/map_", 9) && strlen(path) > 9 &&
+	    !Q_stricmp(path + strlen(path) - 4, ".bsp") &&
+	    FS_ReadFile(va("data/%s", path), NULL) < 0) {
+		char stem[MAX_QPATH];
+		COM_StripExtension(path + 5, stem, sizeof(stem));
+		OE_ReplaceDialogueEvents(va("oeds_%s", stem), 3, &data, &n);
 	}
 	if ( buf && size >= n ) {
 		Com_Memcpy( buf, data, n );
@@ -1914,19 +2083,23 @@ int CL_DsFile( const char *path, void *buf, int size ) {
 
 /* the module's 3D view shows this map ("" none): qtrue if it is loaded */
 qboolean CL_DsModuleMap( const char *name ) {
+	const char *named;
     if(dsBrewMode && name && name[0]){DS_FreeMap();DS_FreeTextures();dsBrewMode=qfalse;}
 
 	dsNumModuleSprites = 0;
 	if ( !name || !name[0] ) {
 		dsModuleMap = qfalse;
+		CL_HwSelectGameBSP( NULL );
 		return qfalse;
 	}
-	if ( !Q_stricmp( ds.map, name ) || DS_LoadMap( name ) ) {
+	named = OE_NamedDsMapOverride(name);
+	if ( (!named && !dsNamedBsp && !Q_stricmp(ds.map,name)) || DS_LoadMap(name) ) {
 		dsModuleMap = qtrue;
-		CL_HwSelectGameBSP( va( "oeds_%s", name ) );
+		CL_HwSelectGameBSP(named ? named : va("oeds_%s",name));
 		return qtrue;
 	}
 	dsModuleMap = qfalse;
+	CL_HwSelectGameBSP( NULL );
 	return qfalse;
 }
 
@@ -2081,7 +2254,7 @@ static qboolean DS_ModelTileBounds( int tile, vec3_t box[2] ) {
 	s.info = DS_ModelSpriteInfo( tile );
 	s.scale = 64;
 	dsModelBox = box;
-	DS_DrawSprite( &s, cls.realtime, right );
+	DS_DrawSprite( &s, cls.realtime, right, qfalse );
 	dsModelBox = NULL;
 	if ( box[0][0] > box[1][0] || box[0][1] > box[1][1] || box[0][2] > box[1][2] ) return qfalse;
 	VectorCopy( box[0], dsModelBoxCache[tile][0] );
@@ -2138,7 +2311,7 @@ qboolean CL_DsModelOverrideQuad( int source, const oeHwQuad_t *quad, vec3_t view
 	VectorSet( modelRight, -viewAxis[1][0], viewAxis[1][1], 0 );
 	VectorNormalize( modelRight );
 	for ( i = 0; i < ds.numDyn; i++ ) ds.dyn[i].numVerts = 0;
-	DS_DrawSprite( &s, cls.realtime, modelRight );
+	DS_DrawSprite( &s, cls.realtime, modelRight, qfalse );
 	for ( i = 0; i < ds.numDyn; i++ ) {
 		dsMat_t *m = &ds.dyn[i];
 		qhandle_t sh;
@@ -2198,6 +2371,8 @@ static void CL_BrewDsCheck_f(void) {
     FS_FreeFileList(files);DS_FreeMap();brewLoadedMap=brewFailedMap=-1;
     Com_Printf("BREW DS map check: %d maps, %d failures\n",checked,failed);
 }
+#include "cl_ds_md3.inc"
+
 void CL_DsInit( void ) {
 	int i;
 	for ( i = 0; i < 1024; i++ ) {
@@ -2212,19 +2387,22 @@ void CL_DsInit( void ) {
     Cmd_AddCommand( "oe_brewdscheck", CL_BrewDsCheck_f );
 	Cmd_AddCommand( "oe_dsgoto", CL_DsGoto_f );
 	Cmd_AddCommand( "oe_dsmodels", CL_DsModels_f );
+	Cmd_AddCommand( "oe_ds_export_md3", CL_DsExportMd3_f );
 	Cmd_AddCommand( "oe_dsshader", CL_DsShader_f );
 }
 
 /* Optional converted static BREW geometry. The original module still owns gameplay. */
 void CL_BrewDsMap(int resource){
+    const char *named=OE_NamedMapOverride(resource);
     if(resource!=brewMapId){brewMapId=resource;brewFailedMap=-1;}
-    if(!Q_stricmp(Cvar_VariableString("fs_game"),"oe"))CL_HwSelectGameBSP(va("oe1_%d",resource));
+    if(named)CL_HwSelectGameBSP(named);
+    else if(!Q_stricmp(Cvar_VariableString("fs_game"),"oe"))CL_HwSelectGameBSP(va("oe1_%d",resource));
     else if(!Q_stricmp(Cvar_VariableString("fs_game"),"oe2"))CL_HwSelectGameBSP(va("oe2_%d",resource));
 }
 qboolean CL_BrewDsActive(void){
     const char *game=Cvar_VariableString("fs_game");
     if(!Cvar_VariableIntegerValue("oe_useDSmapsOverBREW") ||
-       (Q_stricmp(game,"oe")&&Q_stricmp(game,"oe2")) || brewMapId<0)return qfalse;
+       (Q_stricmp(game,"oe")&&Q_stricmp(game,"oe2")) || brewMapId<0 || OE_NamedMapOverride(brewMapId))return qfalse;
     if(dsBrewMode && brewLoadedMap==brewMapId && ds.map[0])return qtrue;
     if(brewFailedMap==brewMapId)return qfalse;
     if(!dsBrewMode){DS_FreeMap();DS_FreeTextures();dsBrewMode=qtrue;dsModuleMap=qfalse;}

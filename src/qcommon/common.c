@@ -2274,6 +2274,7 @@ For controlling environment variables
 
 void Com_ExecuteCfg(void)
 {
+	Cvar_LanguageConfigLoading(qtrue);
 	if(!Com_SafeMode())
 	{
 		// skip the q3config.cfg and autoexec.cfg if "safe" is on the command line
@@ -2282,6 +2283,7 @@ void Com_ExecuteCfg(void)
 		Cbuf_ExecuteText(EXEC_NOW, "exec autoexec.cfg\n");
 		Cbuf_Execute();
 	}
+	Cvar_LanguageConfigLoading(qfalse);
 }
 
 static void Com_DetectAltivec(void)
@@ -2388,6 +2390,7 @@ void Com_Init( char *commandLine ) {
 
 	// the config may have turned the .pk3 files off (fs_usepk3)
 	FS_CheckUsePk3();
+	Cvar_Get("oe_coop", "0", CVAR_INIT);
 
   // get dedicated here for proper hunk megs initialization
 #if defined(DEDICATED) && !defined(OE_QA_HEADLESS)

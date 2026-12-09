@@ -31,14 +31,42 @@ Texture2D<float> modelDepthTexture : register(t3);
 float4 PSMain( VSOutput input ) : SV_TARGET
 {
 	float invw = max(abs(input.TexCoord.z), 1e-6);
-    if (input.reliefView.z > 0.5) {
+    const uint materialFlags = (uint)input.reliefView.z;
+    const bool pbr = (materialFlags & 2) != 0;
+    if ((materialFlags & 1) != 0) {
         const float modelDepth = modelDepthTexture.Load(int3(int2(input.Position.xy),0));
         if (modelDepth > 0) clip(modelDepth + 0.25 - (1.0 / invw));
     }
 	float2 uv = input.TexCoord.xy / invw;
 	float shade = 1;
     float originalAlpha = -1;
-    if (input.TexCoord.z < 0) {
+    float4 material = float4(1, 0, 0, 1);
+    float3 surfaceNormal = float3(0, 0, 1);
+    float emission = 0;
+    if ((materialFlags & 4) != 0) {
+        uint w, h;
+        uTex0.GetDimensions(w, h);
+        const float2 inset = 0.5 / float2(w, h);
+        uv = clamp(uv * float2(0.5, 1), inset, float2(0.5, 1) - inset);
+        emission = uTex0.SampleLevel(uSampler0, uv + float2(0.5, 0), 0).r;
+    } else if (pbr) {
+        uint w,h;
+        uTex0.GetDimensions(w,h);
+        const float2 pixel = 1.0 / float2(w,h);
+        const float2 propsOrigin = float2(0.5,0);
+        const float2 normalOrigin = float2(0.5,0.5);
+        const float2 tile = float2(0.5,0.5);
+        const float2 inset = 0.5 * pixel / tile;
+        float2 bandUV = clamp(frac(uv), inset, 1 - inset);
+        const float2 viewXY = input.reliefView.xy;
+        const float viewZ = sqrt(saturate(1 - dot(viewXY, viewXY)));
+        const float height = uTex0.SampleLevel(uSampler0, normalOrigin + tile * bandUV, 0).a;
+        const float displacement = (height - 0.5) * 0.025 * smoothstep(0.08, 0.4, viewZ);
+        bandUV = clamp(bandUV + viewXY * displacement / max(viewZ, 0.25), inset, 1 - inset);
+        material = uTex0.Sample(uSampler0, propsOrigin + tile * bandUV);
+        surfaceNormal = normalize(uTex0.Sample(uSampler0, normalOrigin + tile * bandUV).rgb * 2 - 1);
+        uv = bandUV * float2(0.5,1);
+    } else if (input.TexCoord.z < 0) {
         uint w,h;
         uTex0.GetDimensions(w,h);
         float2 pixel = 1.0 / float2(w,h);
@@ -81,14 +109,31 @@ float4 PSMain( VSOutput input ) : SV_TARGET
     if (originalAlpha >= 0) albedo.a = originalAlpha;
     if (input.Color.a > 1.0) {
         clip(albedo.a - (input.Color.a - 1.0));
-        float3 linearColor = pow(saturate(albedo.rgb), 2.2) * input.Color.rgb * shade;
+        float3 baseColor = pow(saturate(albedo.rgb), 2.2);
+        float3 linearColor = baseColor * input.Color.rgb * shade;
+        if (pbr) {
+            float2 lightXY = input.reliefLight;
+            float2 viewXY = input.reliefView.xy;
+            float3 L = float3(lightXY, sqrt(saturate(1 - dot(lightXY, lightXY))));
+            float3 V = float3(viewXY, sqrt(saturate(1 - dot(viewXY, viewXY))));
+            float3 H = normalize(L + V + float3(0,0,1e-4));
+            float gloss = pow(saturate(dot(surfaceNormal, H)), lerp(128, 5, material.r));
+            float roughness = material.r;
+            float metal = material.g;
+            float3 f0 = lerp(0.12 * material.b, baseColor * material.b, metal);
+            float3 direct = max(input.Color.rgb - 0.10, 0);
+            float diffuse = lerp(0.38, 1.1, saturate(dot(surfaceNormal, L)));
+            linearColor = baseColor * lerp(0.72, 1, material.a) *
+                (input.Color.rgb - direct + direct * diffuse * (1 - 0.55 * metal))
+                + direct * f0 * gloss * diffuse * lerp(2.1, 0.35, roughness);
+        }
         float luminance = dot(linearColor, float3(0.2126, 0.7152, 0.0722));
         // The ray-traced world uses this same tone curve and composite exposure.
         albedo.rgb = 3.5 * pow(saturate(linearColor / (1.0 + luminance)), 1.0 / 2.2);
     } else {
         if (input.Color.a < 0) albedo.a *= saturate(-input.Color.a - 1.0);
         else clip(albedo.a - input.Color.a);
-        albedo.rgb *= input.Color.rgb * shade;
+        albedo.rgb *= lerp(input.Color.rgb * shade, float3(1.15, 1.15, 1.15), emission);
     }
 	return albedo;
 }

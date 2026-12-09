@@ -169,7 +169,7 @@ void packageBrewTextures(const Materials& materials,const Assets& assets,PackWri
         unsigned idx=0;
         if (flat) {
             idx=mat.find("/flat_ceiling")!=std::string::npos && flats>1 ? 1 : 0;
-            if (sequel && mat.find_last_of('_')+1<mat.size() && std::isdigit(mat.back())) {
+            if (mat.find_last_of('_')+1<mat.size() && std::isdigit(mat.back())) {
                 const unsigned tile=unsigned(std::stoul(mat.substr(mat.find_last_of('_')+1)));
                 if (tile>=u32(mapping,16)) continue;
                 idx=u16(mapping,remap+2*(wallRemap+tile));

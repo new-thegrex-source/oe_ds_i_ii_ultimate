@@ -97,13 +97,14 @@ void Combat_start(Combat *combat, Entity *attacker, Entity *target, int tx, int 
 	}
 
 	combat->f20 = 0x30;
-	combat->weapon = &combat->weapons[combat->weaponId];
+	combat->weapon = combat->attacker ? &combat->weapons[combat->weaponId] :
+		OE2_PLAYER_WEAPON(combat->weaponId);
 	combat->state = 0;
 	combat->timer = 0;
 	combat->nextShotTime = 0;
 	combat->toggle = 0;
 	combat->bonusFlag = combat->weaponId == 6;
-	combat->shotsLeft = combat->weapons[combat->weaponId].numShots;
+	combat->shotsLeft = combat->weapon->numShots;
 	if (combat->weaponId == 0x1d && !(Random_nextInt(&g_app->random) & 1))
 		combat->shotsLeft = 1;
 	if (combat->attacker && combat->attacker->def->eSubType == 5 && (combat->attacker->info & 0x800000))
@@ -132,7 +133,7 @@ void Combat_calcTargetDist(Combat *combat)
 int Combat_targetInWeaponRange(Combat *combat, Entity *entity)
 {
 	Player *player = g_app->player;
-	WeaponInfo *wp = &combat->weapons[player->ce.weapon];
+	WeaponInfo *wp = OE2_PLAYER_WEAPON(player->ce.weapon);
 	int dist = Combat_WorldDistToTileDist(combat, Entity_distSqFrom(entity, player->ce.x, player->ce.y));
 	int maxRange = wp->rangeMax;
 
@@ -215,8 +216,8 @@ static void playerShot(Combat *combat)
 			if (combat->shotDamage > 0 && combat->hit) {
 				app->statDamageBySubtype[combat->target->def->eSubType] += combat->shotDamage;
 				app->statDamageDealt += combat->shotDamage;
-				app->statDamageByWeapon[combat->weaponId] += combat->shotDamage;
-				app->statHitsByWeapon[combat->weaponId]++;
+				app->statDamageByWeapon[OE2_WEAPON_STATS(combat->weaponId)] += combat->shotDamage;
+				app->statHitsByWeapon[OE2_WEAPON_STATS(combat->weaponId)]++;
 				if (combat->shotDamage > app->statBiggestHit)
 					app->statBiggestHit = combat->shotDamage;
 				if (player->equippedRing == 5 && (Random_nextInt(&app->random) & 0xff) < 0x80)
@@ -225,7 +226,7 @@ static void playerShot(Combat *combat)
 			}
 		}
 		if (!counted)
-			app->statMissesByWeapon[combat->weaponId]++;
+			app->statMissesByWeapon[OE2_WEAPON_STATS(combat->weaponId)]++;
 	} else {
 		combat->hitType = Combat_targetInWeaponRange(combat, combat->target);
 		int lo = Combat_getWeaponDamage(&combat->weapon->dmgMin, player->ce.weapon);
@@ -1220,6 +1221,7 @@ void Combat_finishPlayerAttack(Combat *combat)
 {
 	Applet *app = g_app;
 	Player *player = app->player;
+	Dlc01_BreathSplash(combat);
 
 	if (combat->targetType == 3)
 		setSpriteFrame(entSprite(combat->target), 3);

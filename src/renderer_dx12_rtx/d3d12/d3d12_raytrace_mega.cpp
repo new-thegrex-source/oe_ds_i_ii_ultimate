@@ -18,16 +18,15 @@ const int							r_megaTextureSize = 16384;
 extern ComPtr<ID3D12DescriptorHeap> m_srvUavHeap;
 
 iceMegaTexture*						diffuseMegaTexture = NULL;
-iceMegaTexture*						normalMegaTexture  = NULL;
+static std::unordered_set<std::string> s_worldTextureAttempts;
 
 void GL_ShutdownMegaTextures()
 {
+	s_worldTextureAttempts.clear();
 	megaTexture = {};
 	megaTextureNormal = {};
 	delete diffuseMegaTexture;
 	diffuseMegaTexture = nullptr;
-	delete normalMegaTexture;
-	normalMegaTexture = nullptr;
 }
 
 void GL_InitMegaTextures()
@@ -36,8 +35,6 @@ void GL_InitMegaTextures()
 	diffuseMegaTexture = new iceMegaTexture();
 	diffuseMegaTexture->InitTexture();
 
-	normalMegaTexture = new iceMegaTexture();
-	normalMegaTexture->InitTexture();
 }
 
 void GL_RegisterTexture( const char* texturePath, int width, int height, byte* data )
@@ -50,123 +47,62 @@ void GL_RegisterTexture( const char* texturePath, int width, int height, byte* d
 	diffuseMegaTexture->RegisterTexture( texturePath, width, height, data );
 }
 
-void GL_LoadMegaTexture( D3D12_CPU_DESCRIPTOR_HANDLE& srvPtr )
+static void DXRT_LoadAtlas(MegaTexture_t& atlas, iceMegaTexture* tiles,
+	D3D12_CPU_DESCRIPTOR_HANDLE srv)
 {
-	int width  = r_megaTextureSize;
-	int height = r_megaTextureSize;
+	if (!atlas.texture2D) {
+		int width = 1, height = 1;
+		if (tiles) tiles->GetUsedSize(width, height);
+		const auto desc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R8G8B8A8_UNORM, width, height, 1, 1);
+		ThrowIfFailed(m_device->CreateCommittedResource(
+			&CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT), D3D12_HEAP_FLAG_NONE,
+			&desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&atlas.texture2D)));
 
-	// byte* buffer;
-	// LoadTGA("mega/mega.tga", &buffer, &width, &height, NULL);
-	// FILE* f = fopen("base/mega/mega.raw", "rb");
-	// fread(buffer, 1, width * height * 4, f);
-	// fclose(f);
+		D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout = {};
+		UINT64 uploadSize = 0;
+		m_device->GetCopyableFootprints(&desc, 0, 1, 0, &layout, nullptr, nullptr, &uploadSize);
+		ThrowIfFailed(m_device->CreateCommittedResource(
+			&CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD), D3D12_HEAP_FLAG_NONE,
+			&CD3DX12_RESOURCE_DESC::Buffer(uploadSize), D3D12_RESOURCE_STATE_GENERIC_READ,
+			nullptr, IID_PPV_ARGS(&atlas.textureUploadHeap)));
 
-	diffuseMegaTexture->BuildMegaTexture();
-	byte* buffer = diffuseMegaTexture->GetMegaBuffer();
+		void* mapped = nullptr;
+		const D3D12_RANGE noRead = {0, 0};
+		ThrowIfFailed(atlas.textureUploadHeap->Map(0, &noRead, &mapped));
+		byte* pixels = static_cast<byte*>(mapped) + layout.Offset;
+		if (tiles)
+			tiles->BuildMegaTexture(pixels, layout.Footprint.RowPitch, height);
+		else
+			memset(pixels, 0, 4);
+		atlas.textureUploadHeap->Unmap(0, nullptr);
 
-	// Create the texture.
-	{
-		// Describe and create a Texture2D.
-		D3D12_RESOURCE_DESC textureDesc = {};
-		textureDesc.MipLevels			= 1;
-		textureDesc.Format				= DXGI_FORMAT_R8G8B8A8_UNORM;
-		textureDesc.Width				= width;
-		textureDesc.Height				= height;
-		textureDesc.Flags				= D3D12_RESOURCE_FLAG_NONE;
-		textureDesc.DepthOrArraySize	= 1;
-		textureDesc.SampleDesc.Count	= 1;
-		textureDesc.SampleDesc.Quality	= 0;
-		textureDesc.Dimension			= D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-
-		ThrowIfFailed( m_device->CreateCommittedResource(
-			&CD3DX12_HEAP_PROPERTIES( D3D12_HEAP_TYPE_DEFAULT ), D3D12_HEAP_FLAG_NONE, &textureDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS( &megaTexture.texture2D ) ) );
-
-		const UINT64 uploadBufferSize = GetRequiredIntermediateSize( megaTexture.texture2D.Get(), 0, 1 );
-
-		// Create the GPU upload buffer.
-		ThrowIfFailed( m_device->CreateCommittedResource( &CD3DX12_HEAP_PROPERTIES( D3D12_HEAP_TYPE_UPLOAD ),
-			D3D12_HEAP_FLAG_NONE,
-			&CD3DX12_RESOURCE_DESC::Buffer( uploadBufferSize ),
-			D3D12_RESOURCE_STATE_GENERIC_READ,
-			nullptr,
-			IID_PPV_ARGS( &megaTexture.textureUploadHeap ) ) );
-
-		D3D12_SUBRESOURCE_DATA textureData = {};
-		textureData.pData				   = &buffer[0];
-		textureData.RowPitch			   = width * 4;
-		textureData.SlicePitch			   = textureData.RowPitch * height;
-
-		UpdateSubresources( m_commandList.Get(), megaTexture.texture2D.Get(), megaTexture.textureUploadHeap.Get(), 0, 0, 1, &textureData );
-		m_commandList->ResourceBarrier( 1, &CD3DX12_RESOURCE_BARRIER::Transition( megaTexture.texture2D.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ) );
-
-		// Describe and create a SRV for the texture.
-		D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
-		srvDesc.Shader4ComponentMapping			= D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-		srvDesc.Format							= textureDesc.Format;
-		srvDesc.ViewDimension					= D3D12_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels				= 1;
-		m_device->CreateShaderResourceView( megaTexture.texture2D.Get(), &srvDesc, srvPtr );
+		const CD3DX12_TEXTURE_COPY_LOCATION dst(atlas.texture2D.Get(), 0u);
+		const CD3DX12_TEXTURE_COPY_LOCATION src(atlas.textureUploadHeap.Get(), layout);
+		m_commandList->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+		m_commandList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::Transition(
+			atlas.texture2D.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+			D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
 	}
+	m_device->CreateShaderResourceView(atlas.texture2D.Get(), nullptr, srv);
 }
 
-void GL_LoadMegaNormalTexture( D3D12_CPU_DESCRIPTOR_HANDLE& srvPtr )
+void GL_LoadMegaTexture(D3D12_CPU_DESCRIPTOR_HANDLE& srv)
 {
-	int width  = r_megaTextureSize;
-	int height = r_megaTextureSize;
-
-	// byte* buffer;
-	// LoadTGA("mega/mega_local.tga", &buffer, &width, &height, NULL);
-	// FILE* f = fopen("base/mega/mega.raw", "rb");
-	// fread(buffer, 1, width * height * 4, f);
-	// fclose(f);
-
-	normalMegaTexture->BuildMegaTexture();
-	byte* buffer = normalMegaTexture->GetMegaBuffer();
-
-	// Create the texture.
-	{
-		// Describe and create a Texture2D.
-		D3D12_RESOURCE_DESC textureDesc = {};
-		textureDesc.MipLevels			= 1;
-		textureDesc.Format				= DXGI_FORMAT_R8G8B8A8_UNORM;
-		textureDesc.Width				= width;
-		textureDesc.Height				= height;
-		textureDesc.Flags				= D3D12_RESOURCE_FLAG_NONE;
-		textureDesc.DepthOrArraySize	= 1;
-		textureDesc.SampleDesc.Count	= 1;
-		textureDesc.SampleDesc.Quality	= 0;
-		textureDesc.Dimension			= D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-
-		ThrowIfFailed( m_device->CreateCommittedResource(
-			&CD3DX12_HEAP_PROPERTIES( D3D12_HEAP_TYPE_DEFAULT ), D3D12_HEAP_FLAG_NONE, &textureDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS( &megaTextureNormal.texture2D ) ) );
-
-		const UINT64 uploadBufferSize = GetRequiredIntermediateSize( megaTextureNormal.texture2D.Get(), 0, 1 );
-
-		// Create the GPU upload buffer.
-		ThrowIfFailed( m_device->CreateCommittedResource( &CD3DX12_HEAP_PROPERTIES( D3D12_HEAP_TYPE_UPLOAD ),
-			D3D12_HEAP_FLAG_NONE,
-			&CD3DX12_RESOURCE_DESC::Buffer( uploadBufferSize ),
-			D3D12_RESOURCE_STATE_GENERIC_READ,
-			nullptr,
-			IID_PPV_ARGS( &megaTextureNormal.textureUploadHeap ) ) );
-
-		D3D12_SUBRESOURCE_DATA textureData = {};
-		textureData.pData				   = &buffer[0];
-		textureData.RowPitch			   = width * 4;
-		textureData.SlicePitch			   = textureData.RowPitch * height;
-
-		UpdateSubresources( m_commandList.Get(), megaTextureNormal.texture2D.Get(), megaTextureNormal.textureUploadHeap.Get(), 0, 0, 1, &textureData );
-		m_commandList->ResourceBarrier( 1, &CD3DX12_RESOURCE_BARRIER::Transition( megaTextureNormal.texture2D.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ) );
-
-		// Describe and create a SRV for the texture.
-		D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
-		srvDesc.Shader4ComponentMapping			= D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-		srvDesc.Format							= textureDesc.Format;
-		srvDesc.ViewDimension					= D3D12_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels				= 1;
-		m_device->CreateShaderResourceView( megaTextureNormal.texture2D.Get(), &srvDesc, srvPtr );
-	}
+	DXRT_LoadAtlas(megaTexture, diffuseMegaTexture, srv);
 }
+
+void GL_LoadMegaNormalTexture(D3D12_CPU_DESCRIPTOR_HANDLE& srv)
+{
+	// World normals share the diffuse atlas. Keep t5 bound to a black texel.
+	DXRT_LoadAtlas(megaTextureNormal, nullptr, srv);
+}
+
+static void DXRT_RetireAtlasUploads()
+{
+	megaTexture.textureUploadHeap.Reset();
+	megaTextureNormal.textureUploadHeap.Reset();
+}
+
 /*
 ==============
 GL_FindMegaTile
@@ -203,24 +139,6 @@ void GL_FindMegaTile( const char* name, float* x, float* y, float* width, float*
 }
 
 /*
-==============
-R_CopyImage
-==============
-*/
-void R_CopyImage( byte* source, int sourceX, int sourceY, int sourceWidth, byte* dest, int destX, int destY, int destWidth, int width, int height )
-{
-	for( int y = 0; y < height; y++ )
-	{
-		int _x		  = 0;
-		int _y		  = y * 4;
-		int destPos	  = ( destWidth * ( _y + ( destY * 4 ) ) ) + ( _x + ( destX * 4 ) );
-		int sourcePos = ( sourceWidth * ( _y + ( sourceY * 4 ) ) ) + ( _x + ( sourceX * 4 ) );
-
-		memcpy( &dest[destPos], &source[sourcePos], width * 4 );
-	}
-}
-
-/*
 =====================
 iceMegaTexture::iceMegaTexture
 =====================
@@ -228,7 +146,6 @@ iceMegaTexture::iceMegaTexture
 iceMegaTexture::iceMegaTexture()
 {
 	isRegistered	  = false;
-	megaTextureBuffer = NULL;
 	imagePacker		  = NULL;
 }
 /*
@@ -245,11 +162,6 @@ iceMegaTexture::~iceMegaTexture()
 	}
 	megaEntries.clear();
 
-	if( megaTextureBuffer != NULL )
-	{
-		delete[] megaTextureBuffer;
-		megaTextureBuffer = NULL;
-	}
 
 	if( imagePacker != NULL )
 	{
@@ -269,8 +181,6 @@ void iceMegaTexture::InitTexture()
 	Com_Printf( "Init MegaTexture %dx%d\n", megaSize, megaSize );
 	imagePacker = new idImagePacker( megaSize, megaSize );
 
-	megaTextureBuffer = new byte[megaSize * megaSize * 4];
-	memset( megaTextureBuffer, 0, megaSize * megaSize * 4 );
 }
 
 /*
@@ -280,8 +190,6 @@ iceMegaTexture::RegisterTexture
 */
 void iceMegaTexture::RegisterTexture( const char* texturePath, int width, int height, byte* data )
 {
-	int tileId = megaEntries.size();
-
 	if( isRegistered )
 	{
 		Com_Printf( "iceMegaTexture::RegisterTexture: %s trying to be registered outside of registration!\n", texturePath );
@@ -307,7 +215,7 @@ void iceMegaTexture::RegisterTexture( const char* texturePath, int width, int he
 
 	// Check to make sure we don't have any megaEntries
 	iceMegaEntry newEntry;
-	strcpy( newEntry.texturePath, texturePath );
+	strncpy_s(newEntry.texturePath, texturePath, _TRUNCATE);
 	newEntry.width	   = width;
 	newEntry.height	   = height;
 	newEntry.x		   = subImage.x;
@@ -323,29 +231,45 @@ void iceMegaTexture::RegisterTexture( const char* texturePath, int width, int he
 iceMegaTexture::BuildMegaTexture
 =======================
 */
-void iceMegaTexture::BuildMegaTexture()
+void iceMegaTexture::GetUsedSize(int& width, int& height) const
 {
-	int megaSize = r_megaTextureSize;
-
-	// Update all of our megatexture entries.
-	Com_Printf( "Updating %d entries...\n", megaEntries.size() );
-	for( int i = 0; i < megaEntries.size(); i++ )
-	{
-		if( megaEntries[i].x + megaEntries[i].width > r_megaTextureSize )
-		{
-			continue;
-		}
-
-		if( megaEntries[i].y + megaEntries[i].height > r_megaTextureSize )
-		{
-			continue;
-		}
-		R_CopyImage( megaEntries[i].data_copy, 0, 0, megaEntries[i].width, megaTextureBuffer, megaEntries[i].x, megaEntries[i].y, r_megaTextureSize, megaEntries[i].width, megaEntries[i].height );
+	width = height = 1;
+	for (const auto& entry : megaEntries) {
+		width = (std::max)(width, entry.x + entry.width);
+		height = (std::max)(height, entry.y + entry.height);
 	}
+	// Align RGBA rows to the D3D12 texture upload pitch. Shaders address
+	// the atlas by texel, so trimming unused edges preserves tile coordinates.
+	width = (width + 63) & ~63;
+}
 
-	// R_WriteTGA("testme.tga", megaTextureBuffer, r_megaTextureSize.GetInteger(), r_megaTextureSize.GetInteger());
-
+void iceMegaTexture::BuildMegaTexture(byte* dest, size_t rowPitch, unsigned height)
+{
+	const Uint64 start = SDL_GetPerformanceCounter();
+	const unsigned rowsPerJob = 64;
+	DXRT_ParallelFor((height + rowsPerJob - 1) / rowsPerJob, [&](unsigned job) {
+		const unsigned first = job * rowsPerJob;
+		const unsigned end = (std::min)(first + rowsPerJob, height);
+		memset(dest + first * rowPitch, 0, (end - first) * rowPitch);
+		for (const auto& entry : megaEntries) {
+			const unsigned top = (std::max)(first, static_cast<unsigned>(entry.y));
+			const unsigned bottom = (std::min)(end, static_cast<unsigned>(entry.y + entry.height));
+			for (unsigned row = top; row < bottom; ++row) {
+				memcpy(dest + row * rowPitch + entry.x * 4,
+					entry.data_copy + size_t(row - entry.y) * entry.width * 4,
+					entry.width * 4);
+			}
+		}
+	});
+	for (auto& entry : megaEntries) {
+		delete[] entry.data_copy;
+		entry.data_copy = nullptr;
+	}
 	isRegistered = true;
+	Com_Printf("DXRT: packed %d atlas tiles (%ux%u) in %.1f ms (CPU thread limit %u)\n",
+		static_cast<int>(megaEntries.size()), static_cast<unsigned>(rowPitch / 4), height,
+		1000.0 * (SDL_GetPerformanceCounter() - start) / SDL_GetPerformanceFrequency(),
+		DXRT_JobThreads());
 }
 
 /*

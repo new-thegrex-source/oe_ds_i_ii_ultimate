@@ -51,5 +51,5 @@ void InteractionAnyHit( inout HitInfo payload, Attributes attrib )
 		return;
 	}
 
-	AcceptHitAndEndSearch();
+	// Let traversal find the closest opaque intersection.
 }

@@ -25,7 +25,15 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "tr_types.h"
 
-#define	REF_API_VERSION		8
+#define	REF_API_VERSION		9
+
+/* DS world UVs use the hardware texture extent while HD replacements are
+ * supplied in the visible image extent and in top-down order. */
+typedef struct {
+	char path[MAX_QPATH];
+	int width, height;
+	int paddedWidth, paddedHeight;
+} refDsTexture_t;
 
 //
 // these are the functions exported by the refresh module
@@ -176,6 +184,7 @@ typedef struct {
 	e_status (*CIN_RunCinematic) (int handle);
 
 	void	(*CL_WriteAVIVideoFrame)( const byte *buffer, int size );
+	qboolean (*DsWorldTextureOverride)( int tile, refDsTexture_t *texture );
 } refimport_t;
 
 

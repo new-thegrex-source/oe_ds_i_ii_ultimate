@@ -11,7 +11,8 @@
 <PropertyGroup>
 <OutDir>$(OeRoot)build\$(ModName)\</OutDir>
 <IntDir>$(OeRoot)build\obj\$(Configuration)\mods\$(ModName)\$(ModModule)\</IntDir>
-<TargetName>$(ModModule)x86_64</TargetName>
+<ModBinary Condition="'$(ModBinary)'==''">$(ModModule)</ModBinary>
+<TargetName>$(ModBinary)x86_64</TargetName>
 </PropertyGroup>
 <ItemDefinitionGroup Condition="'$(ModModule)'=='game'">
 <ClCompile><PreprocessorDefinitions>MOD_GAME;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>

@@ -9,17 +9,19 @@
 
 namespace {
 constexpr auto nvidiaShaderRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-tr_texture *sceneDepthTexture, *motionTexture, *aoTexture, *dlssTexture;
+tr_texture *sceneDepthTexture, *motionTexture, *aoTexture, *dlssTexture, *temporalHistoryTexture, *hudlessTexture;
 struct NvidiaFrame {
     UINT width, height;
     UINT x, y, viewWidth, viewHeight;
     float jitterX, jitterY;
-    bool rayScene, dlss, upscaled, useAo, ao;
+    bool rayScene, dlss, temporal, upscaled, useAo, ao;
+    bool Scaled() const { return dlss || temporal; }
 };
 NvidiaFrame nvidiaFrame{};
 DirectX::XMMATRIX previousNvidiaViewProjection;
 bool nvidiaHistory = false;
 unsigned nvidiaSampleIndex = 0;
+int previousReconstruction = 0;
 #ifdef OE_HAS_HBAO_SDK
 HMODULE aoModule;
 GFSDK_SSAO_Context_D3D12* aoContext;
@@ -29,8 +31,10 @@ bool aoAttempted, aoReady, aoTargetSampled;
 #ifdef OE_HAS_NGX_SDK
 NVSDK_NGX_Parameter* ngxParams;
 NVSDK_NGX_Handle* dlssFeature;
-bool ngxAttempted, ngxInitialized, ngxFailed, ngxLogged;
+bool ngxAttempted, ngxInitialized, ngxAvailable, ngxFailed, ngxLogged;
 UINT dlssWidth, dlssHeight;
+int dlssQuality = -1;
+const char* const dlssQualityNames[] = { "Quality", "Balanced", "Performance" };
 #endif
 
 void NvidiaBarrier(ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
@@ -50,6 +54,10 @@ void InitNvidiaTextures(UINT width, UINT height)
         1, nullptr, false, tr_texture_usage_sampled_image | tr_texture_usage_color_attachment, &aoTexture);
     tr_create_texture_2d(renderer, width, height, tr_sample_count_1, tr_format_r8g8b8a8_unorm,
         1, nullptr, false, storage, &dlssTexture);
+    tr_create_texture_2d(renderer, width, height, tr_sample_count_1, tr_format_r8g8b8a8_unorm,
+        1, nullptr, false, tr_texture_usage_sampled_image, &temporalHistoryTexture);
+    tr_create_texture_2d(renderer, width, height, tr_sample_count_1, tr_format_r8g8b8a8_unorm,
+        1, nullptr, false, storage, &hudlessTexture);
 }
 
 void ResetNvidiaHistory()
@@ -66,7 +74,8 @@ void ShutdownNvidiaPasses()
     if (ngxInitialized) NVSDK_NGX_D3D12_Shutdown1(m_device.Get());
     dlssFeature = nullptr;
     ngxParams = nullptr;
-    ngxAttempted = ngxInitialized = ngxFailed = ngxLogged = false;
+    ngxAttempted = ngxInitialized = ngxAvailable = ngxFailed = ngxLogged = false;
+    dlssQuality = -1;
 #endif
 #ifdef OE_HAS_HBAO_SDK
     if (aoContext) aoContext->Release();
@@ -78,11 +87,12 @@ void ShutdownNvidiaPasses()
     aoAttempted = aoReady = aoTargetSampled = false;
 #endif
     if (renderer) {
-        for (auto* texture : { sceneDepthTexture, motionTexture, aoTexture, dlssTexture })
+        for (auto* texture : { sceneDepthTexture, motionTexture, aoTexture, dlssTexture, temporalHistoryTexture, hudlessTexture })
             if (texture) tr_destroy_texture(renderer, texture);
     }
-    sceneDepthTexture = motionTexture = aoTexture = dlssTexture = nullptr;
+    sceneDepthTexture = motionTexture = aoTexture = dlssTexture = temporalHistoryTexture = hudlessTexture = nullptr;
     nvidiaFrame = {};
+    previousReconstruction = 0;
     ResetNvidiaHistory();
 }
 
@@ -169,7 +179,6 @@ void RunHbao(float fovX, float fovY)
 }
 #endif
 
-#ifdef OE_HAS_NGX_SDK
 float Halton(unsigned sample, unsigned base)
 {
     float value = 0, factor = 1;
@@ -180,7 +189,8 @@ float Halton(unsigned sample, unsigned base)
     return value;
 }
 
-bool InitDlss(UINT width, UINT height)
+#ifdef OE_HAS_NGX_SDK
+bool InitNgx()
 {
     wchar_t ngxPath[MAX_PATH] = {};
     if (!GetModuleFileNameW(nullptr, ngxPath, MAX_PATH)) return false;
@@ -203,10 +213,24 @@ bool InitDlss(UINT width, UINT height)
     if (NVSDK_NGX_FAILED(result) ||
         NVSDK_NGX_FAILED(ngxParams->Get(NVSDK_NGX_Parameter_SuperSampling_Available, &available)) || !available)
         return false;
-    constexpr auto quality = NVSDK_NGX_PerfQuality_Value_MaxQuality;
+    return true;
+}
+
+bool CreateDlss(UINT width, UINT height, int preset)
+{
+    if (dlssFeature)
+        NVSDK_NGX_D3D12_ReleaseFeature(dlssFeature);
+    dlssFeature = nullptr;
+    ngxLogged = false;
+    const NVSDK_NGX_PerfQuality_Value qualities[] = {
+        NVSDK_NGX_PerfQuality_Value_MaxQuality,
+        NVSDK_NGX_PerfQuality_Value_Balanced,
+        NVSDK_NGX_PerfQuality_Value_MaxPerf
+    };
+    const auto quality = qualities[preset];
     UINT maxWidth, maxHeight, minWidth, minHeight;
     float sharpness;
-    result = NGX_DLSS_GET_OPTIMAL_SETTINGS(ngxParams, width, height, quality,
+    auto result = NGX_DLSS_GET_OPTIMAL_SETTINGS(ngxParams, width, height, quality,
         &dlssWidth, &dlssHeight, &maxWidth, &maxHeight, &minWidth, &minHeight, &sharpness);
     if (NVSDK_NGX_FAILED(result) || !dlssWidth || !dlssHeight || dlssWidth > width || dlssHeight > height)
         return false;
@@ -243,8 +267,8 @@ void RunDlss(ID3D12Resource* color)
         ri.Printf(PRINT_WARNING, "DXRT: DLSS evaluation failed (0x%x), restoring native resolution\n", unsigned(result));
     } else if (!ngxLogged) {
         ngxLogged = true;
-        ri.Printf(PRINT_ALL, "DXRT: NVIDIA DLSS Quality %ux%u -> %dx%d active\n",
-            nvidiaFrame.width, nvidiaFrame.height, glConfig.vidWidth, glConfig.vidHeight);
+        ri.Printf(PRINT_ALL, "DXRT: NVIDIA DLSS %s %ux%u -> %dx%d active\n",
+            dlssQualityNames[dlssQuality], nvidiaFrame.width, nvidiaFrame.height, glConfig.vidWidth, glConfig.vidHeight);
     }
 }
 #endif
@@ -264,20 +288,39 @@ void PrepareNvidiaFrame(bool id4, int x, int y, int viewWidth, int viewHeight)
     if (id4 && ri.Cvar_Get("r_useDLSS", "0", CVAR_ARCHIVE)->integer) {
         if (!ngxAttempted) {
             ngxAttempted = true;
-            ngxFailed = !InitDlss(outputWidth, outputHeight);
-            if (ngxFailed) ri.Printf(PRINT_WARNING, "DXRT: NVIDIA DLSS unavailable, using native resolution\n");
+            ngxAvailable = InitNgx();
+            if (!ngxAvailable) {
+                ngxFailed = true;
+                ri.Printf(PRINT_WARNING, "DXRT: NVIDIA DLSS unavailable, using native resolution\n");
+            }
+        }
+        const int quality = std::clamp(ri.Cvar_Get("r_dlssQuality", "0", CVAR_ARCHIVE)->integer, 0, 2);
+        if (ngxAvailable && dlssQuality != quality) {
+            dlssQuality = quality;
+            ngxFailed = !CreateDlss(outputWidth, outputHeight, quality);
+            ResetNvidiaHistory();
         }
         if (!ngxFailed) {
             nvidiaFrame.dlss = true;
             nvidiaFrame.width = dlssWidth;
             nvidiaFrame.height = dlssHeight;
-            const unsigned sample = nvidiaSampleIndex++ % 32 + 1;
-            nvidiaFrame.jitterX = Halton(sample, 2) - 0.5f;
-            nvidiaFrame.jitterY = Halton(sample, 3) - 0.5f;
         }
     }
 #endif
-    if (!nvidiaFrame.dlss) ResetNvidiaHistory();
+    if (id4 && !nvidiaFrame.dlss && ri.Cvar_Get("r_useTAA", "0", CVAR_ARCHIVE)->integer) {
+        nvidiaFrame.temporal = true;
+        nvidiaFrame.width = (outputWidth * 2 + 2) / 3;
+        nvidiaFrame.height = (outputHeight * 2 + 2) / 3;
+    }
+    const int reconstruction = nvidiaFrame.dlss ? 1 : nvidiaFrame.temporal ? 2 : 0;
+    if (!reconstruction || reconstruction != previousReconstruction)
+        ResetNvidiaHistory();
+    previousReconstruction = reconstruction;
+    if (nvidiaFrame.Scaled()) {
+        const unsigned sample = nvidiaSampleIndex++ % 16 + 1;
+        nvidiaFrame.jitterX = Halton(sample, 2) - 0.5f;
+        nvidiaFrame.jitterY = Halton(sample, 3) - 0.5f;
+    }
     if (id4) {
         nvidiaFrame.x = std::clamp(x, 0, int(outputWidth) - 1) * nvidiaFrame.width / outputWidth;
         nvidiaFrame.y = std::clamp(y, 0, int(outputHeight) - 1) * nvidiaFrame.height / outputHeight;

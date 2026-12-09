@@ -437,29 +437,10 @@ void readNdsMaps(const Bytes& rom,ArchiveOutput& output) {
         if (path.rfind("maps/",0)!=0 || path.size()<9 || path.substr(path.size()-3)!=".lz" || !extent.second) continue;
         const auto base=path.substr(0,path.size()-3);
         if (base.size()>=4 && base.substr(base.size()-4)==".bsp") continue;
-        output.convert(mapStem(base),[&] {
+        output.convert("oeds_"+mapStem(base),[&] {
             const auto bsp=read(base+".bsp");
-            Level level=readDsGeometry(part(rom,extent.first,extent.second),bsp);
-            const auto light=read(base+".light");
-            if (light.size()>=3072) {
-                // DS stores a baked RGB grid rather than source positions. Fit
-                // one local emitter per 4x4 block using the brightest sample.
-                const double height=bsp.size()>23 ?
-                    (signed8(bsp[22])+signed8(bsp[23]))*0.5 : 32.0;
-                for (int y=0;y<32;y+=4) for (int x=0;x<32;x+=4) {
-                    int best=0, bx=x, by=y;
-                    for (int j=y;j<y+4;++j) for (int i=x;i<x+4;++i) {
-                        const int offset=3*(j*32+i);
-                        const int power=light[offset]+light[offset+1]+light[offset+2];
-                        if (power>best) {best=power;bx=i;by=j;}
-                    }
-                    if (best<96) continue;
-                    const int p=3*(by*32+bx);
-                    level.lights.push_back({bx*64.0+32,-by*64.0-32,height,160,
-                        light[p]/255.0,light[p+1]/255.0,light[p+2]/255.0});
-                }
-            }
-            return level;
+            // The RTX client gets emitters from live fixtures, not the baked DS RGB grid.
+            return readDsGeometry(part(rom,extent.first,extent.second),bsp);
         });
     }
 }

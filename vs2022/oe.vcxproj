@@ -150,6 +150,7 @@ copy /y "$(OeRoot)base\default.cfg" "$(OutDir)base\default.cfg"</Command>
     <ClCompile Include="..\src\oe\oe_res.c" />
     <ClCompile Include="..\src\oe\oe_files.c" />
     <ClCompile Include="..\src\oe\oe_host.c" />
+    <ClCompile Include="..\src\oe\oe_mapimport.c" />
     <ClCompile Include="..\src\oe\oe_pmd.c" />
     <ClCompile Include="..\src\oe\oe_qcelp.c" />
     <ClCompile Include="..\src\sys\con_passive.c" />

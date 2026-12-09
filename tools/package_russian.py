@@ -14,7 +14,10 @@ for game in ['oe','oe2']:
   for f in sorted((work/game).glob('part-*.json')):
    for k,v in json.loads(f.read_text(encoding='utf8')).items():
     result['strings' if k in source['strings'] else 'modCandidates'][k]=v
- if game=='oe2':result['strings'].update(json.loads((work/game/'ui-rtx-strings.json').read_text(encoding='utf8')))
+ rtx_ui=json.loads((work/'oe2'/'ui-rtx-strings.json').read_text(encoding='utf8'))
+ result['strings'].update(rtx_ui if game=='oe2' else {
+  k:v for k,v in rtx_ui.items() if k.startswith(('ui.video.', 'ui.dlss.'))
+ })
  result['language']='ru-RU';result['glyphEncoding']='ru-atlas-v1'
  result['strings'].update({'ui.language':'Язык','ui.back':'Назад','ui.original':'Оригинал','ui.english':'English','ui.russian':'Русский'})
  issues=[];unchanged=[]

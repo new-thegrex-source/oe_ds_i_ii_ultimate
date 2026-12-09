@@ -278,7 +278,7 @@ void VM_LoadSymbols( vm_t *vm ) {
 			break;
 		}
 		chars = strlen( token );
-		sym = Hunk_Alloc( sizeof( *sym ) + chars, h_high );
+		sym = VM_Alloc(vm,sizeof(*sym)+chars);
 		*prev = sym;
 		prev = &sym->next;
 		sym->next = NULL;
@@ -436,7 +436,7 @@ vmHeader_t *VM_LoadQVM( vm_t *vm, qboolean alloc ) {
 
 	if( alloc ) {
 		// allocate zero filled space for initialized and uninitialized data
-		vm->dataBase = Hunk_Alloc( dataLength, h_high );
+		vm->dataBase = VM_Alloc(vm,dataLength);
 		vm->dataMask = dataLength - 1;
 	} else {
 		// clear the data
@@ -457,7 +457,7 @@ vmHeader_t *VM_LoadQVM( vm_t *vm, qboolean alloc ) {
 		Com_Printf( "Loading %d jump table targets\n", vm->numJumpTableTargets );
 
 		if( alloc ) {
-			vm->jumpTableTargets = Hunk_Alloc( header.h->jtrgLength, h_high );
+			vm->jumpTableTargets = VM_Alloc(vm,header.h->jtrgLength);
 		} else {
 			Com_Memset( vm->jumpTableTargets, 0, header.h->jtrgLength );
 		}
@@ -560,7 +560,7 @@ vm_t *VM_Create( const char *module, intptr_t (*systemCalls)(intptr_t *),
 	if ( interpret == VMI_NATIVE ) {
 		// try to load as a system dll
 		Com_Printf( "Loading dll file %s.\n", vm->name );
-		vm->dllHandle = Sys_LoadDll( module, vm->fqpath , &vm->entryPoint, VM_DllSyscall );
+		vm->dllHandle = Sys_LoadDll( vm->name, vm->fqpath , &vm->entryPoint, VM_DllSyscall );
 		if ( vm->dllHandle ) {
 			return vm;
 		}
@@ -576,7 +576,7 @@ vm_t *VM_Create( const char *module, intptr_t (*systemCalls)(intptr_t *),
 
 	// allocate space for the jump targets, which will be filled in by the compile/prep functions
 	vm->instructionCount = header->instructionCount;
-	vm->instructionPointers = Hunk_Alloc( vm->instructionCount*4, h_high );
+	vm->instructionPointers = VM_Alloc(vm,vm->instructionCount*sizeof(*vm->instructionPointers));
 
 	// copy or compile the instructions
 	vm->codeLength = header->codeLength;
@@ -645,6 +645,17 @@ qboolean VM_ValidRange( intptr_t vmAddr, int len ) {
 		(unsigned)len <= (unsigned)currentVM->dataMask + 1 - (unsigned)vmAddr;
 }
 
+/* These modules can be unloaded and replaced repeatedly by the DLC menu.
+ * Other VMs keep the usual level hunk lifetime. */
+void *VM_Alloc(vm_t *vm, size_t bytes) {
+	if (!Q_stricmp(vm->name,"oegame")) {
+		void *memory=calloc(1,bytes ? bytes : 1);
+		if (!memory) Com_Error(ERR_FATAL,"VM_Alloc: out of memory for %s",vm->name);
+		return memory;
+	}
+	return Hunk_Alloc(bytes,h_high);
+}
+
 /*
 ==============
 VM_Free
@@ -672,17 +683,18 @@ void VM_Free( vm_t *vm ) {
 		Sys_UnloadDll( vm->dllHandle );
 		Com_Memset( vm, 0, sizeof( *vm ) );
 	}
-#if 0	// now automatically freed by hunk
-	if ( vm->codeBase ) {
-		Z_Free( vm->codeBase );
+	if (!Q_stricmp(vm->name,"oegame")) {
+		vmSymbol_t *symbol=vm->symbols;
+		while (symbol) {
+			vmSymbol_t *next=symbol->next;
+			free(symbol);
+			symbol=next;
+		}
+		if (!vm->compiled) free(vm->codeBase);
+		free(vm->dataBase);
+		free(vm->jumpTableTargets);
+		free(vm->instructionPointers);
 	}
-	if ( vm->dataBase ) {
-		Z_Free( vm->dataBase );
-	}
-	if ( vm->instructionPointers ) {
-		Z_Free( vm->instructionPointers );
-	}
-#endif
 	Com_Memset( vm, 0, sizeof( *vm ) );
 
 	currentVM = NULL;

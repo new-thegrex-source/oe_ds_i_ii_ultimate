@@ -24,8 +24,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { OPT_HUD, OPT_SOFTKEYS, OPT_RESOLUTION, OPT_DISPLAY, OPT_FULLSCREEN, OPT_APPLY, OPT_MOVEMENT, OPT_JOYSTICK, OPT_GAMEPAD_REMAP, OPT_REMASTERED_LIGHTING, OPT_VIDEO, OPT_ANTIALIAS, OPT_RTX_LIGHTING, OPT_RTX_QUALITY, OPT_SPRITE_MODELS, OPT_HBAO, OPT_COUNT };
-enum { AA_OFF, AA_FXAA, AA_DLSS };
+enum { OPT_HUD, OPT_SOFTKEYS, OPT_RESOLUTION, OPT_DISPLAY, OPT_FULLSCREEN, OPT_RENDERER, OPT_APPLY, OPT_MOVEMENT, OPT_JOYSTICK, OPT_GAMEPAD_REMAP, OPT_REMASTERED_LIGHTING, OPT_VIDEO, OPT_ANTIALIAS, OPT_DLSS_QUALITY, OPT_FRAME_GENERATION, OPT_RTX_LIGHTING, OPT_RTX_QUALITY, OPT_SPRITE_MODELS, OPT_HBAO, OPT_COUNT };
+enum { AA_OFF, AA_FXAA, AA_TAA, AA_DLSS };
 
 static int hudAtStart = -1;		/* oe_hudScale when the game laid out its screen */
 static int softkeysAtStart = -1;	/* oe_softkeyBar then */
@@ -41,6 +41,7 @@ static int isVideoRow(int row)
     return row == OPT_HUD || row == OPT_SOFTKEYS ||
            (row >= OPT_RESOLUTION && row <= OPT_APPLY) ||
            row == OPT_REMASTERED_LIGHTING || row == OPT_ANTIALIAS ||
+           row == OPT_DLSS_QUALITY || row == OPT_FRAME_GENERATION ||
            row == OPT_RTX_LIGHTING || row == OPT_RTX_QUALITY ||
            row == OPT_SPRITE_MODELS || row == OPT_HBAO;
 }
@@ -58,11 +59,26 @@ static int rtxQuality(void)
     return quality >= 1 && quality <= 4 ? quality : 3;
 }
 
-static int antialiasMode(int hasDlss)
+static int antialiasMode(int dx12)
 {
-    if (hasDlss && cvarInt("r_useDLSS"))
+    if (dx12 && cvarInt("r_useDLSS"))
         return AA_DLSS;
+    if (dx12 && cvarInt("r_useTAA"))
+        return AA_TAA;
     return cvarInt("r_useFXAA") ? AA_FXAA : AA_OFF;
+}
+
+static int dlssQuality(void)
+{
+    const int quality = cvarInt("r_dlssQuality");
+    return quality >= 0 && quality <= 2 ? quality : 0;
+}
+
+static int wantsDx12(void)
+{
+	char renderer[48];
+	trap_Cvar_VariableStringBuffer("r_renderer", renderer, sizeof(renderer));
+	return !strcmp(renderer, "renderer_dx12_RTX");
 }
 
 static void cvarSetInt(const char *name, int v)
@@ -89,14 +105,20 @@ int Options_count(void)
 	Options_softkeyBar();
 	trap_Cvar_VariableStringBuffer("fs_game", game, sizeof(game));
     const int oe2 = !strcmp(game, "oe2");
-    const int dx12 = oe2 && cvarInt("r_dx12RTXActive");
+    const int oeds = !strcmp(game, "oeds");
+    const int hasVideoPage = oe2 || !strcmp(game, "oe") || oeds;
+    const int dx12 = hasVideoPage && cvarInt("r_dx12RTXActive");
     numRows = 0;
 	for (i = 0; i < OPT_COUNT; i++) {
-        if (oe2 && (videoPage ? !isVideoRow(i) : isVideoRow(i)))
+        if (hasVideoPage && (videoPage ? !isVideoRow(i) : isVideoRow(i)))
             continue;
-        if (!oe2 && (i == OPT_VIDEO || i == OPT_SPRITE_MODELS))
+        if ((!hasVideoPage && (i == OPT_VIDEO || i == OPT_RENDERER)) || (!oe2 && i == OPT_SPRITE_MODELS))
             continue;
-        if ((i == OPT_RTX_LIGHTING || i == OPT_RTX_QUALITY || i == OPT_HBAO) && !dx12)
+        if ((i == OPT_RTX_LIGHTING || i == OPT_RTX_QUALITY) && ((!oe2 && !oeds) || !dx12))
+            continue;
+        if (i == OPT_HBAO && !dx12)
+            continue;
+        if ((i == OPT_DLSS_QUALITY || i == OPT_FRAME_GENERATION) && antialiasMode(dx12) != AA_DLSS)
             continue;
         if (i == OPT_RTX_QUALITY && !cvarInt("r_oeDarkMode"))
             continue;
@@ -117,98 +139,116 @@ static int rowId(int i)
 	return i >= 0 && i < numRows ? rows[i] : -1;
 }
 
-/* row i: its label and value. OE2 supplies 32 and 16 bytes, respectively. */
-void Options_row(int i, char *label, char *value)
+/* row i: its label and value, bounded by the receiving game menu item. */
+void Options_row(int i, char *label, int labelSize, char *value, int valueSize)
 {
 	int v;
 
 	value[0] = 0;
 	switch (rowId(i)) {
 	case OPT_HUD:
-		strcpy(label, "HUD scale");
+		snprintf(label, labelSize, "%s", "HUD scale");
 		v = cvarInt("oe_hudScale");
 		if (v <= 0)
-			strcpy(value, "Auto");
+			snprintf(value, valueSize, "%s", "Auto");
 		else
-			snprintf(value, 14, "x%d", v);
+			snprintf(value, valueSize, "x%d", v);
 		if (v != hudAtStart)
-			strcat(value, " (next)");
+			snprintf(value + strlen(value), valueSize - strlen(value), " (next)");
 		break;
 	case OPT_SOFTKEYS:
-		strcpy(label, "Softkey bar");
+		snprintf(label, labelSize, "%s", "Softkey bar");
 		v = cvarInt("oe_softkeyBar") != 0;
-		strcpy(value, v ? "On" : "Off");
+		snprintf(value, valueSize, "%s", v ? "On" : "Off");
 		if (v != softkeysAtStart)
-			strcat(value, " (next)");
+			snprintf(value + strlen(value), valueSize - strlen(value), " (next)");
 		break;
 	case OPT_RESOLUTION:
-		strcpy(label, "Resolution");
+		snprintf(label, labelSize, "%s", "Resolution");
 		if (cvarInt("r_width") <= 0 || cvarInt("r_height") <= 0)
-			strcpy(value, "Desktop");
+			snprintf(value, valueSize, "%s", "Desktop");
 		else
-			snprintf(value, 14, "%dx%d", cvarInt("r_width"), cvarInt("r_height"));
+			snprintf(value, valueSize, "%dx%d", cvarInt("r_width"), cvarInt("r_height"));
 		break;
 	case OPT_DISPLAY:
-		strcpy(label, "Monitor");
+		snprintf(label, labelSize, "%s", "Monitor");
 		v = cvarInt("r_display");
 		if (v <= 0 || v > cvarInt("r_numDisplays"))
-			strcpy(value, "Auto");
+			snprintf(value, valueSize, "%s", "Auto");
 		else
-			snprintf(value, 14, "%d", v);
+			snprintf(value, valueSize, "%d", v);
 		break;
 	case OPT_FULLSCREEN:
-		strcpy(label, "Fullscreen");
-		strcpy(value, cvarInt("r_fullscreen") ? "On" : "Off");
+		snprintf(label, labelSize, "%s", "Fullscreen");
+		snprintf(value, valueSize, "%s", cvarInt("r_fullscreen") ? "On" : "Off");
+		break;
+	case OPT_RENDERER:
+		snprintf(label, labelSize, "%s", Loc_Label("ui.video.renderer", "Renderer"));
+		snprintf(value, valueSize, "%s", wantsDx12() ? "DX12 RTX" : "OpenGL");
 		break;
 	case OPT_APPLY:
-		strcpy(label, "Apply video");
+		snprintf(label, labelSize, "%s", "Apply video");
 		break;
 	case OPT_VIDEO:
-        strcpy(label, Loc_Label("ui.video.graphics", "Video and graphics settings"));
+        snprintf(label, labelSize, "%s", Loc_Label("ui.video.graphics", "Video and Graphics Settings"));
         break;
     case OPT_SPRITE_MODELS:
-        strcpy(label, "Replace sprites with models");
-        strcpy(value, cvarInt("oe_replaceSpritesWithModels") ? "On" : "Off");
+        snprintf(label, labelSize, "%s", "Replace sprites with models");
+        snprintf(value, valueSize, "%s", cvarInt("oe_replaceSpritesWithModels") ? "On" : "Off");
         break;
     case OPT_HBAO:
-        strcpy(label, "HBAO+");
-        strcpy(value, cvarInt("r_useHBAOplus") ? Loc_Label("ui.rtx.on", "On") : Loc_Label("ui.rtx.off", "Off"));
+        snprintf(label, labelSize, "%s", "HBAO+");
+        snprintf(value, valueSize, "%s", cvarInt("r_useHBAOplus") ? Loc_Label("ui.rtx.on", "On") : Loc_Label("ui.rtx.off", "Off"));
         break;
     case OPT_ANTIALIAS:
         if (videoPage) {
             v = antialiasMode(cvarInt("r_dx12RTXActive"));
-            strcpy(label, Loc_Label("ui.video.antialiasing", "Anti-aliasing"));
-            strcpy(value, v == AA_DLSS ? "DLSS" : v == AA_FXAA ? "FXAA" : Loc_Label("ui.rtx.off", "Off"));
+            snprintf(label, labelSize, "%s", Loc_Label("ui.video.antialiasing", "Anti-aliasing"));
+            snprintf(value, valueSize, "%s", v == AA_DLSS ? "DLSS" : v == AA_TAA ? "TAAU" : v == AA_FXAA ? "FXAA" : Loc_Label("ui.rtx.off", "Off"));
         } else {
-            strcpy(label, "FXAA");
-            strcpy(value, cvarInt("r_useFXAA") ? "On" : "Off");
+            snprintf(label, labelSize, "%s", "FXAA");
+            snprintf(value, valueSize, "%s", cvarInt("r_useFXAA") ? "On" : "Off");
         }
         break;
+    case OPT_DLSS_QUALITY: {
+        const char *quality[] = { "Quality", "Balanced", "Performance" };
+        const char *keys[] = { "ui.dlss.quality", "ui.dlss.balanced", "ui.dlss.performance" };
+        v = dlssQuality();
+        snprintf(label, labelSize, "%s", Loc_Label("ui.video.dlss_mode", "DLSS Mode"));
+        snprintf(value, valueSize, "%s", Loc_Label(keys[v], quality[v]));
+        break;
+    }
+    case OPT_FRAME_GENERATION:
+        snprintf(label, labelSize, "%s", Loc_Label("ui.video.frame_generation", "Frame Generation"));
+        snprintf(value, valueSize, "%s", !cvarInt("r_dlssFrameGenSupported")
+            ? Loc_Label("ui.video.unavailable", "Unavailable")
+            : cvarInt("r_useDLSSFrameGen") ? "2x" : Loc_Label("ui.rtx.off", "Off"));
+        break;
     case OPT_RTX_LIGHTING:
-        strcpy(label, Loc_Label("ui.rtx.lighting", "Remastered RTX Lighting"));
-        strcpy(value, cvarInt("r_oeDarkMode") ? Loc_Label("ui.rtx.on", "On") : Loc_Label("ui.rtx.off", "Off"));
+        snprintf(label, labelSize, "%s", Loc_Label("ui.rtx.lighting", "Remastered RTX Lighting"));
+        snprintf(value, valueSize, "%s", cvarInt("r_oeDarkMode") ? Loc_Label("ui.rtx.on", "On") : Loc_Label("ui.rtx.off", "Off"));
         break;
     case OPT_RTX_QUALITY:
         v = rtxQuality() - 1;
-        strcpy(label, Loc_Label("ui.rtx.quality", " RTX Lighting Quality"));
-        strcpy(value, Loc_Label(rtxQualityKeys[v], rtxQualityLabels[v]));
+        snprintf(label, labelSize, "%s", Loc_Label("ui.rtx.quality", " RTX Lighting Quality"));
+        snprintf(value, valueSize, "%s", Loc_Label(rtxQualityKeys[v], rtxQualityLabels[v]));
         break;
     case OPT_MOVEMENT:
-		strcpy(label, "Movement");
+		snprintf(label, labelSize, "%s", "Movement");
 		v = cvarInt("oe_moveMode");
-		strcpy(value, v == OE_MOVE_STEPS ? "Steps" : v == OE_MOVE_TIMER ? "Real time" : "Turns");
+		snprintf(value, valueSize, "%s", v == OE_MOVE_STEPS ? "Steps" : v == OE_MOVE_TIMER ? "Real time" : "Turns");
 		break;
 	case OPT_JOYSTICK:
-		strcpy(label, "Gamepad");
-		strcpy(value, cvarInt("in_joystick") ? "On" : "Off");
+		snprintf(label, labelSize, "%s", "Gamepad");
+		snprintf(value, valueSize, "%s", cvarInt("in_joystick") ? "On" : "Off");
 		break;
 	case OPT_GAMEPAD_REMAP:
-		strcpy(label, "Remap gamepad");
-		strcpy(value, "");
+		snprintf(label, labelSize, "%s", "Remap gamepad");
+		snprintf(value, valueSize, "%s", "");
 		break;
 	case OPT_REMASTERED_LIGHTING:
-		strcpy(label, "Remastered lighting");
-		strcpy(value, cvarInt("r_oe_remasteredlighting") ? "On" : "Off");
+		snprintf(label, labelSize, "%s", "Remastered lighting");
+		snprintf(value, valueSize, "%s", cvarInt("r_oe_remasteredlighting") ? "On" : "Off");
 		break;
 	default:
 		label[0] = 0;
@@ -273,6 +313,9 @@ int Options_select(int i)
 	case OPT_FULLSCREEN:
 		cvarSetInt("r_fullscreen", !cvarInt("r_fullscreen"));
 		return 1;
+	case OPT_RENDERER:
+		trap_Cvar_Set("r_renderer", wantsDx12() ? "opengl" : "renderer_dx12_RTX");
+		return 1;
 	case OPT_VIDEO:
         return 2;
     case OPT_SPRITE_MODELS:
@@ -291,15 +334,24 @@ int Options_select(int i)
         return 1;
     case OPT_ANTIALIAS:
         if (videoPage) {
-            const int hasDlss = cvarInt("r_dx12RTXActive");
-            v = antialiasMode(hasDlss) + 1;
-            if (v > (hasDlss ? AA_DLSS : AA_FXAA))
+            const int dx12 = cvarInt("r_dx12RTXActive");
+            v = antialiasMode(dx12) + 1;
+            if (v > (dx12 ? AA_DLSS : AA_FXAA))
                 v = AA_OFF;
             cvarSetInt("r_useFXAA", v == AA_FXAA);
+            cvarSetInt("r_useTAA", v == AA_TAA);
             cvarSetInt("r_useDLSS", v == AA_DLSS);
+            return 3;
         } else {
             cvarSetInt("r_useFXAA", !cvarInt("r_useFXAA"));
         }
+        return 1;
+    case OPT_DLSS_QUALITY:
+        cvarSetInt("r_dlssQuality", (dlssQuality() + 1) % 3);
+        return 1;
+    case OPT_FRAME_GENERATION:
+        if (cvarInt("r_dlssFrameGenSupported"))
+            cvarSetInt("r_useDLSSFrameGen", !cvarInt("r_useDLSSFrameGen"));
         return 1;
     case OPT_APPLY:
         trap_Exec("vid_restart");

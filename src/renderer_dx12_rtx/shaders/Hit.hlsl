@@ -485,6 +485,7 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
     STriVertex first=BTriVertex[vertId], second=BTriVertex[vertId+1], third=BTriVertex[vertId+2];
     float2 surfaceUV=first.st.xy*barycentrics.x+second.st.xy*barycentrics.y+third.st.xy*barycentrics.z;
     const float material = id4Lighting.x != 0 ? floor(first.st.z) : first.st.z;
+    const bool grass = id4Lighting.x != 0 && material == -7;
     const float finish = frac(first.st.z);
     const bool dryFloor = finish == 0.75;
     const bool bandedStone = finish == 0.875;
@@ -497,6 +498,11 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
             parallaxLayers, bandedStone ? 0.8 : 2.0);
     float2 wrappedUV=frac(surfaceUV);
     hitColor=first.vtinfo.x!=-1 ? MegaTexture.Load(int3(first.vtinfo.xy+wrappedUV*first.vtinfo.zw,0)).rgb : float3(wrappedUV,0);
+    if (grass) {
+        const float bladeHeight = dot(float3(first.tangent.y, second.tangent.y, third.tangent.y), barycentrics);
+        const float3 bladeColor = lerp(float3(0.17, 0.43, 0.11), float3(0.38, 0.51, 0.15), first.tangent.x);
+        hitColor = bladeColor * lerp(0.50, 1.0, bladeHeight) * lerp(0.70, 1.22, hitColor.r);
+    }
 
     const bool hasMaterialMaps = id4Lighting.x != 0 && all(first.materialTile.zw > 0);
     float alpha2 = finish == 0.25 ? 0.11 : (bandedStone ? 0.36 : (finish == 0.50 ? 0.16 : 0.24));
@@ -571,6 +577,8 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 	float3 binormal = normalize( vbinormal );
 
     float3 shadingNormal = normal;
+    if (grass)
+        shadingNormal = normalize(float3(normal.xy * 0.43, abs(normal.z) * 0.43 + 0.57));
     if (material == -4 || material == -5) {
         STriVertex a=BTriVertex[vertId], b=BTriVertex[vertId+1], c=BTriVertex[vertId+2];
         float2 uv=wrappedUV;
@@ -643,13 +651,13 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
                         if (len <= 0.03) continue;
                         float3 l = path / len;
                         float nl = saturate(dot(shadingNormal,l));
-                        if (modelHit)
+                        if (modelHit && !grass)
                             nl *= smoothstep(0.0, 0.12, dot(geometricNormal, l));
                         if (nl <= 0) continue;
                         if (TraceId4Visibility(origin,l,len-0.02).isHit) continue;
                         ndotl += energy * nl;
                         // Dry floors retain diffuse lamp lighting without a specular lobe.
-                        if (dryFloor) continue;
+                        if (dryFloor || grass) continue;
                         // GGX with distinct finishes for finished wood and worked masonry.
                         float3 h = (l+eye) * rsqrt(max(dot(l+eye,l+eye),1e-6));
                         float nh = saturate(dot(shadingNormal,h));
@@ -751,7 +759,7 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 				}
 			}
 		}
-		if (id4Lighting.x != 0 && (!modelHit || id4Lighting.y != 0) && dot(vnormal, vnormal) > 1e-8)
+		if (id4Lighting.x != 0 && (!modelHit || grass || id4Lighting.y != 0) && dot(vnormal, vnormal) > 1e-8)
         {
             float3 indirect = 0;
             float visibility = 1;
@@ -759,7 +767,7 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
                 visibility = Id4AmbientVisibility(worldOrigin, normal, ambientSamples,
                     !dryFloor && !bandedStone && quality >= 2, indirect);
             float ambient = (0.05 + 0.10 * saturate(dot(shadingNormal, normalize(float3(-0.45, 0.35, 0.82))))) * visibility;
-            float fill = ambient * (id4Lighting.y != 0 ? 0.03 : 1.0);
+            float fill = ambient * (id4Lighting.y != 0 ? id4Lighting.y : 1.0);
             // Replace sparse directional bounce on the banded stone with a neutral fill.
             if (dryFloor) fill = max(fill, 0.04 * visibility);
             else if (bandedStone) fill = max(fill, 0.018 * visibility);

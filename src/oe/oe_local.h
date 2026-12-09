@@ -69,7 +69,7 @@ unsigned	OE_Crc32( const byte *data, int size );
 
 /* overrides.txt (resources by .bar name or id) and WTEXELS / STEXELS / FTEXELS.txt (the 3D view's
  * textures by their number), read from the search path when a game starts and when it changes */
-void		OE_ResInit( const bar_t *bar, qboolean qvm );
+void		OE_ResInit( const bar_t *bar );
 void		OE_ResShutdown( void );
 const char	*OE_ResOverride( int resId );		/* a file for a non-image resource, or NULL */
 /* OE_TRAP_RES_IMAGE: the picture shown for image resource resId instead of its .bar bitmap (an
@@ -77,7 +77,9 @@ const char	*OE_ResOverride( int resId );		/* a file for a non-image resource, or
  * too small only *w / *h are set. scale: the screen's device pixels per game pixel */
 qboolean	OE_ResImage( int resId, int scale, unsigned short *out, int maxPixels, int *w, int *h );
 const char	*OE_TexelOverride( int source );	/* oeHwTexture_t.source -> an image file, or NULL */
+void		OE_ResSetMapTexels(const char *stem);
 const char	*OE_SpriteModelOverride( int source );
+const char	*OE_DsSpriteModelOverride( int texel );
 void		OE_RegisterSpriteModelOverrides( qhandle_t (*registerModel)(const char *) );
 int OE_HdSprite(const oeHdSprite_t *cmd,unsigned short *dst);
 qboolean CL_HwGpuSprite(const oeHdSprite_t *cmd,unsigned short *dst,const byte *rgba,int width,int height);
@@ -89,6 +91,20 @@ void CL_HwDiscardSprites(void);
 void CL_HwPrepareSprites(const unsigned short *screen,int width,int height,int pitch);
 
 void CL_BrewDsMap(int resource);
+const char *OE_NamedMapOverride(int resource);
+const char *OE_NamedDsMapOverride(const char *name);
+int OE_ReadNamedDsBSP(const char *path,void *buffer,int capacity);
+qboolean OE_LoadNamedMap(const char *name,const char *nativeBsp,qboolean dev);
+qboolean OE_CustomMapWorld(const char *stem, char *world, vec3_t offset);
+byte *OE_ReadImportTemplate(const char *name, qboolean oe2, qboolean ds, int *resource, int *size);
+byte *OE_ImportMap(const char *world, const char *source, qboolean oe2, qboolean ds,
+                   int *resource, int *size, vec3_t offset);
+int OE_CompileMapBSP(const char *proc, const char *source, qboolean oe2, qboolean ds, void *buffer, int capacity);
+int OE_ReadCompiledMap(const byte *data, int size, qboolean oe2, qboolean ds, vec3_t offset);
+int OE_CompiledMapString(const byte *data, int size, qboolean ds, int index, char *buffer, int capacity);
+int OE_EditorBuildNativeBSP(const char *proc, const char *source, void *buffer, int capacity);
+const char *OE_EditorLevelStem(int slot);
+qboolean CL_MapIsQuakeBSP(const char *path);
 qboolean CL_BrewDsActive(void);
 void CL_BrewDsAddScene(int fade);
 qboolean CL_BrewDsStaticQuad(const oeHwQuad_t *quad,int source);
@@ -119,6 +135,7 @@ void		OE_AudioPause( qboolean pause );
 /* ---------------------------------------------------------------- oe_files.c: BREW files (saves) */
 
 void		OE_FilesInit( const char *gameDir );
+void		OE_FilesSetMap( const char *map );
 void		OE_FilesShutdown( void );
 int			OE_FileOpen( const char *name, int mode );		/* handle > 0 or 0 */
 int			OE_FileRead( int h, void *buf, int n );
@@ -183,6 +200,10 @@ qboolean	CL_DsStart( void );
 qboolean	CL_GamePointer( int *x, int *y, int *buttons );
 /* the module's OE_TRAP_DS_*: a cartridge file, the map shown in the 3D view, its sprites */
 int			CL_DsFile( const char *path, void *buf, int size );
+int			CL_DsEditorImage(int tile, int frame, byte *rgba, int capacity,
+			                int *width, int *height, float *worldWidth, float *worldHeight);
+int			OE_EditorReadResource( int id, void *buffer, int capacity );
+void			OE_ReplaceDialogueEvents( const char *map, int profile, byte **bytes, int *length );
 qboolean	CL_DsModuleMap( const char *name );
 void		CL_DsSprites( const oeDsSprite_t *sprites, int count );
 
@@ -193,6 +214,8 @@ void		CL_DsSprites( const oeDsSprite_t *sprites, int count );
  * OE_SwitchGame). cl_null.c: no module. */
 qboolean	CL_UIStart( void );			/* qfalse (and a message) if there is no module */
 void		CL_UIStop( void );
+void		CL_DsAssetsChanged( void );
+void		CL_Vid_Restart_f( void );
 qboolean	CL_UIRunning( void );
 void		CL_UIError( void );			/* an ERR_DROP: drop the module if it was running */
 qboolean	CL_UICommand( void );		/* forwards an unknown console command to the module */

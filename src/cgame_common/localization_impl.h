@@ -29,8 +29,15 @@ static int locHex(int c) {
  * fails explicitly instead of turning UTF-8 bytes into incorrect glyphs. */
 static char *locString(const char **p) {
     char *out,*d; unsigned c; int i,h;
+    const char *end;
     locSpace(p); if(*(*p)++!='"') return NULL;
-    out=malloc(strlen(*p)+1); if(!out) return NULL; d=out;
+    end=*p;
+    while (*end && *end!='"') {
+        if (*end=='\\' && end[1]) ++end;
+        ++end;
+    }
+    if (!*end) return NULL;
+    out=malloc((size_t)(end-*p)+1); if(!out) return NULL; d=out;
     while(**p && **p!='"') {
         c=(unsigned char)*(*p)++;
         if(c=='\\') {

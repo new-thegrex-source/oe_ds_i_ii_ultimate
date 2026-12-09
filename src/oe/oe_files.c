@@ -27,6 +27,7 @@ typedef struct {
 
 static oeFile_t	files[MAX_OE_FILES];
 static char		saveDir[MAX_OSPATH];
+static char		saveMap[MAX_QPATH];
 static int		lastError;
 
 void OE_FilesInit( const char *gameDir ) {
@@ -35,8 +36,16 @@ void OE_FilesInit( const char *gameDir ) {
 	if ( !Q_stricmp( gameDir, "wolf" ) || !Q_stricmp( gameDir, "d2rpg" ) ) {
 		Q_strncpyz( saveDir, FS_BuildOSPath( Cvar_VariableString( "fs_homepath" ), gameDir, "saves/" ), sizeof( saveDir ) );
 	}
+	if (FS_DlcId()[0])
+		Q_strncpyz(saveDir, FS_BuildOSPath(Cvar_VariableString("fs_homepath"), gameDir,
+			va("dlc/%s/saves/", FS_DlcId())), sizeof(saveDir));
 	/* FS_BuildOSPath leaves a trailing separator for the empty name */
 	lastError = SUCCESS;
+	saveMap[0] = 0;
+}
+
+void OE_FilesSetMap( const char *map ) {
+	Q_strncpyz( saveMap, map, sizeof( saveMap ) );
 }
 
 void OE_FilesShutdown( void ) {
@@ -59,7 +68,10 @@ static const char *OE_FilePath( const char *name ) {
 			*p == '_' || *p == '-' || *p == '.' ) )
 			return NULL;
 	}
-	Com_sprintf( path, sizeof( path ), "%s%s", saveDir, name );
+	if ( saveMap[0] && (!Q_stricmp(name, "SaveData") || !Q_stricmpn(name, "SD_", 3)) )
+		Com_sprintf( path, sizeof( path ), "%scustom/%s/%s", saveDir, saveMap, name );
+	else
+		Com_sprintf( path, sizeof( path ), "%s%s", saveDir, name );
 	return path;
 }
 

@@ -19,4 +19,6 @@ void DsGallery_draw(struct MenuSystem *ms);
 #define DS_HUD_MENU 180
 #define DS_GALLERY_MENU 181
 #define DS_GALLERY_VIEW 182
+#define DS_VIDEO_TITLE_MENU 80
+#define DS_VIDEO_GAME_MENU 183
 #endif

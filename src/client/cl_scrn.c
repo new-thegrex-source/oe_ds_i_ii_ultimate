@@ -81,7 +81,11 @@ static void SCR_DrawFPS( void ) {
 		frames = 0;
 		lastTime = now;
 	}
-	Com_sprintf( text, sizeof( text ), "Window %d FPS / Game %d FPS", fps, gameFps );
+	const int displayedFps = Cvar_VariableIntegerValue("r_dlssGeneratedFPS");
+	if (displayedFps > 0)
+		Com_sprintf(text, sizeof(text), "Display %d FPS / Render %d FPS / Game %d FPS", displayedFps, fps, gameFps);
+	else
+		Com_sprintf( text, sizeof( text ), "Window %d FPS / Game %d FPS", fps, gameFps );
 	SCR_DrawSmallStringExt( 8, 8, text, color, qtrue, qfalse );
 }
 
@@ -249,7 +253,7 @@ static void SCR_DrawPhoneScreen( void ) {
 	float dw, dh, x, y;
 	int vw = cls.glconfig.vidWidth, vh = cls.glconfig.vidHeight;
 
-	qboolean dx12 = !Q_stricmp(Cvar_VariableString("r_renderer"), "renderer_dx12_RTX");
+	qboolean dx12 = Cvar_VariableIntegerValue("r_dx12RTXActive") != 0;
     if (!dx12) SCR_FillPixelRect(0, 0, vw, vh, black);
 
     if ( CL_HwWorldViewActive() ) {

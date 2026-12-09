@@ -1008,19 +1008,21 @@ int Render_beginLoadMapData(Render *render)
 	 * command 10-19, the tiles in the word) ---- */
 	render->numTileEvents = Resource_shiftShort((void *)buf, pos);
 	if (render->numTileEvents > 0) {
+		uint16_t lookup[MAX_EVENTS];
 		if (render->numTileEvents > MAX_EVENTS)
 			goto fail;
 		for (i = 0; i < render->numTileEvents; i++)
-			render->tileEventTiles[i] = (int16_t)Resource_shiftShort((void *)buf, pos);
+			lookup[i] = (uint16_t)Resource_shiftShort((void *)buf, pos);
 		for (i = 0; i < render->numTileEvents; i++) {
 			uint32_t ev = (uint32_t)Resource_shiftInt((void *)buf, pos);
-			int tile = render->tileEventTiles[ev & 0x1ff] & 0x3ff;
+			unsigned ref = ev & 0x1ff, tile;
+			if (ref >= (unsigned)render->numTileEvents) goto fail;
+			tile = lookup[ref] & 0x3ff;
 			if ((ev & 0x7ffffff) >> 20 != 0) /* has commands */
 				render->mapFlags[tile] |= 8;
 			render->tileEvents[i] = ev;
+			render->tileEventTiles[i] = (int16_t)tile;
 		}
-		for (i = 0; i < render->numTileEvents; i++)	/* (the events refer to their tiles by index) */
-			render->tileEventTiles[i] = render->tileEventTiles[render->tileEvents[i] & 0x1ff];
 	}
 
 	/* ---- commands: u8 op, int arg1, int arg2 ---- */
@@ -1047,14 +1049,18 @@ int Render_beginLoadMapData(Render *render)
 	render->numMapStrings = 0;
 	{
 		const char *group = DsMap_name(render->mapId);
-		n = group ? DsStrings_count(group) : 0;
+		const int compiled = trap_CustomMap(-3,NULL,0);
+		n = compiled ? compiled : group ? DsStrings_count(group) : 0;
 		if (n > 0) {
 			render->mapStrings = malloc((size_t)n * sizeof(char *));
 			if (render->mapStrings == NULL)
 				goto fail;
 			for (i = 0; i < n; i++) {
-				const char *s = DsStrings_get(group, i);
-				char *str = malloc(strlen(s) + 1);
+				char compiledText[4096];
+				const char *s = compiled ? compiledText : DsStrings_get(group, i);
+				char *str;
+				if (compiled && !trap_CustomMap(-4-i,compiledText,sizeof(compiledText))) goto fail;
+				str = malloc(strlen(s) + 1);
 				if (str == NULL)
 					goto fail;
 				strcpy(str, s);

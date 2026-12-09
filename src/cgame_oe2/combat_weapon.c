@@ -6,6 +6,9 @@
  * string, 8 hammer arm, 0xb staff glow are extra layers.
  */
 #include "game.h"
+#ifdef OE2_DLC01
+#include "oe_vm.h"
+#endif
 
 #define MOD_WEAPON_HAND_POS 0x4613cu /* 11 x {s16 idleX, idleY, swingX, swingY}: weapon screen offsets */
 #define MOD_WEAPON_GLOW     0x46174u /* u8 [weapon*4 + frame]: blend mode of the wand glow layer */
@@ -44,8 +47,8 @@ void Combat_drawWeapon(Combat *combat)
 	if (app->hud->damageDirUntil > now && app->hud->damageFlash > 0)
 		blend = 8; /* red flash while hurt */
 
-	int w = player->ce.weapon;
-	WeaponInfo *wp = &combat->weapons[w];
+	int w = OE2_WEAPON_STATS(player->ce.weapon);
+	WeaponInfo *wp = OE2_PLAYER_WEAPON(player->ce.weapon);
 
 	if (player->statusEffects[9].turns != 0) {
 		/* invisible: drawn see-through, no animation */
@@ -163,8 +166,25 @@ void Combat_drawWeapon(Combat *combat)
 	if (x < 0)
 		x = 0;
 
-	w = player->ce.weapon;
+	w = OE2_WEAPON_STATS(player->ce.weapon);
 	int mode = 0;
+#ifdef OE2_DLC01
+	if (player->ce.weapon == OE2_DRAGON_BREATH_WEAPON) {
+		/* OE1's weapon has its own untouched idle and firing sprites. */
+		oeHdSprite_t hd;
+		const int poseY = frame == 1 ? 0 : 15;
+		const int stockPoseY = handPos(w, frame == 1 ? 3 : 1) - 0x40;
+		memset(&hd, 0, sizeof(hd));
+		hd.source = OE_HWSRC(OE_HWSRC_DLC01_BREATH, frame == 1);
+		hd.x = screenX(scale, shakeX);
+		hd.y = screenY(scale, shakeY + poseY + oy - stockPoseY);
+		hd.drawW = hd.drawH = Render_spriteRefW(render) / 2;
+		hd.width = render->width;
+		hd.height = render->height;
+		hd.pitch = render->fbDib->nPitch >> 1;
+		if (trap_HdSprite(&hd, render->framebuffer)) return;
+	}
+#endif
 	switch (w) {
 	case 7: /* hammer: arm layer, then the head */
 		drawSprite(8, frame, x, y, 0, blend, flip);
@@ -238,5 +258,5 @@ void Combat_drawWeapon(Combat *combat)
 		}
 		break;
 	}
-	drawSprite(player->ce.weapon + 1, frame, x, y, mode, blend, flip);
+	drawSprite(w + 1, frame, x, y, mode, blend, flip);
 }

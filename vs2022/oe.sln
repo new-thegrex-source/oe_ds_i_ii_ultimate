@@ -37,12 +37,18 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "renderer_dx12_rtx", "render
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "doomgame", "doomgame.vcxproj", "{5A9CFD1D-4D82-4F91-9E43-71401CB5A4C2}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Tools", "Tools.vcxproj", "{74A211EA-4016-44CC-830D-9ACA69077812}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
 		Release|x64 = Release|x64
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{74A211EA-4016-44CC-830D-9ACA69077812}.Debug|x64.ActiveCfg = Debug|x64
+		{74A211EA-4016-44CC-830D-9ACA69077812}.Debug|x64.Build.0 = Debug|x64
+		{74A211EA-4016-44CC-830D-9ACA69077812}.Release|x64.ActiveCfg = Release|x64
+		{74A211EA-4016-44CC-830D-9ACA69077812}.Release|x64.Build.0 = Release|x64
 		{588D800D-8915-4FCF-B220-01843CC96837}.Debug|x64.ActiveCfg = Debug|x64
 		{588D800D-8915-4FCF-B220-01843CC96837}.Debug|x64.Build.0 = Debug|x64
 		{588D800D-8915-4FCF-B220-01843CC96837}.Release|x64.ActiveCfg = Release|x64
