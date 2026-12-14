@@ -88,11 +88,13 @@ void Render_syncScreenDib(Render *r);
 /* render_hw.c: the frame reported for the GPU (cgame_common/oe_hw.h) */
 void RenderHw_resetTextures(Render *render);
 void Render_prepareSpriteLights(const Render *render);
+void Render_resetDeaths(void);
+void Render_drawHiddenDeaths(Render *render);
 void RenderHw_beginFrame(Render *render);
 void RenderHw_line(Render *render, const Line *line);
 void RenderHw_billboard(Render *render, int x, int y, int left, int right, int u1, int u2);
-#ifdef OE2_DLC01
-void RenderHw_drawDragonPart(Render *render, int media, int x, int y, int z, int flip);
-#endif
+void RenderHw_setActor(int slot, int rank, int facing, int mimic);
+void RenderHw_actorPose(int frame);
+void RenderHw_firePass(int flag);
 
 #endif

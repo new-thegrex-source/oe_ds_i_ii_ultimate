@@ -149,6 +149,7 @@ void		SCR_DrawSmallChar( int x, int y, int ch );
 // cl_hw: the games' 3D view on the GPU, r_testbsp
 //
 void		CL_HwInit( void );
+int		CL_WallReadRenderFile(const char *name,void **buffer);
 void		CL_HwRendererStarted( void );
 void		CL_HwVidRestart( void );
 void		CL_HwSelectGameBSP( const char *name );

@@ -4,7 +4,7 @@ namespace {
 
 constexpr int grassWindPhases = 4;
 constexpr int grassBladeLimit = 32000;
-constexpr float grassSpacing = 11.5f;
+constexpr float grassSpacing = 10.5f;
 constexpr char grassTexturePath[] = "models/oe2/kvantgrass/Lines.png";
 constexpr char grassMeshPath[] = "models/oe2/kvantgrass/blades.mesh";
 
@@ -33,7 +33,7 @@ struct GrassBladeVertex {
 class GrassBuilder {
 public:
     void AddFloorTriangle(const dxrtId4Vertex_t& a, const dxrtId4Vertex_t& b,
-                          const dxrtId4Vertex_t& c, GrassCoverage coverage)
+                          const dxrtId4Vertex_t& c, GrassCoverage coverage, bool autumn)
     {
         if (coverage == GrassCoverage::None || a.normal[2] < 0.95f ||
             std::fabs(a.xyz[2] - b.xyz[2]) > 0.01f || std::fabs(a.xyz[2] - c.xyz[2]) > 0.01f)
@@ -74,7 +74,7 @@ public:
                     if (greenDepth <= 0) continue;
                     edgeScale = 0.65f + 0.35f * std::clamp(greenDepth * 10, 0.0f, 1.0f);
                 }
-                AddBlade(x, y, floorZ, edgeScale, seed);
+                AddBlade(x, y, floorZ, edgeScale, seed, autumn);
             }
         }
     }
@@ -123,7 +123,7 @@ private:
         ready = tile[2] > 0 && tile[3] > 0;
     }
 
-    void AddBlade(float x, float y, float floorZ, float edgeScale, uint32_t seed)
+    void AddBlade(float x, float y, float floorZ, float edgeScale, uint32_t seed, bool autumn)
     {
         const int phase = int(std::floor((x + 0.65f * y) / 48.0f)) & (grassWindPhases - 1);
         const auto key = std::make_pair(floorZ, phase);
@@ -132,19 +132,23 @@ private:
         const auto& blade = blades[GrassRandom(seed) < 0.5f ? 0 : 1];
         const float angle = GrassRandom(seed) * 6.2831853072f;
         const float sn = std::sin(angle), cs = std::cos(angle);
-        const float height = (5.5f + 5.0f * GrassRandom(seed)) * edgeScale;
-        const float width = height * (1.6f + 0.85f * GrassRandom(seed));
-        const float tint = GrassRandom(seed);
+        const float patch = .5f + .25f * (std::sin(.042f*x + .018f*y) + std::sin(.072f*y - .025f*x));
+        const float height = (5.f + 4.5f * GrassRandom(seed) + 3.f * patch) * edgeScale;
+        const float width = height * (1.15f + .75f * GrassRandom(seed));
+        const float tint = .65f * GrassRandom(seed) + .35f * (1.f - patch);
+        const float curve = height * (.11f + .32f * GrassRandom(seed));
 
         for (size_t i = 0; i < blade.size(); i += 3) {
             dxrVertex_t tri[3]{};
             for (int k = 0; k < 3; ++k) {
                 const auto& p = blade[i + k];
                 auto& dst = tri[k];
-                VectorSet(dst.xyz, x + (p.x * cs - p.y * sn) * width,
-                    y + (p.x * sn + p.y * cs) * width, p.height * height + 0.015f);
+                const float bend = curve * p.height * p.height;
+                VectorSet(dst.xyz, x + (p.x * cs - p.y * sn) * width - sn * bend,
+                    y + (p.x * sn + p.y * cs) * width + cs * bend, p.height * height + 0.015f);
                 VectorSet(dst.st, p.u, p.v, -7.0f);
                 dst.tangent[0] = tint;
+                dst.tangent[2] = autumn ? 1.f : 0.f;
                 dst.tangent[1] = p.height;
                 memcpy(dst.vtinfo, tile, sizeof(tile));
             }

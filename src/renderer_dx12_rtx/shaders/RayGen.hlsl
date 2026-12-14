@@ -1,21 +1,8 @@
 #include "Common.hlsl"
 
 // *INDENT-OFF*
-// #DXR Extra: Perspective Camera
-cbuffer CameraParams :register( b0 )
-{
-	float4 timeViewOrg;
-	float4 skyInfo;
-	float4 fogInfo;
-	float4 id4Lighting;
-	float4x4 projection;
-	float4x4 viewI;
-    float4x4 projectionI;
-    float4x4 previousViewProjection;
-    float4x4 currentViewProjection;
-    float4 frameSampling;
-    float4 historyFlags;
-}
+#include "CameraParams.hlsli"
+#include "Brazier.hlsli"
 
 Texture2D<float4> MegaTexture :
 register( t1 );
@@ -29,6 +16,10 @@ RWTexture2D<float2> gMotion : register(u4);
 
 // Raytracing acceleration structure, accessed as a SRV
 RaytracingAccelerationStructure SceneBVH : register( t0 );
+#include "SkyVisibility.hlsli"
+struct SpriteSkyReceiver { float4 corners[4]; float4 energy; };
+StructuredBuffer<SpriteSkyReceiver> spriteSkyReceivers : register(t2);
+RWTexture2D<float4> spriteSkyTexture : register(u5);
 // *INDENT-ON*
 
 float3 clouds( float3 rd )
@@ -59,10 +50,16 @@ float3 clouds( float3 rd )
 	return MegaTexture.Load( int3( u * 4096, v * 4096, 0 ) ).rgb;
 }
 
+float3 ViewModelColor(float3 color, uint flags)
+{
+    if ((flags & 4) != 0) color = lerp(color, float3(1.0, 0.09, 0.05), 0.28);
+    return color / sceneExposure;
+}
+
 HitInfo FirePrimaryRay()
 {
 	// Initialize the ray payload
-	HitInfo payload;
+	HitInfo payload = (HitInfo)0;
 	payload.colorAndDistance = float4( 0, 0, 0, 0 );
 	payload.lightColor = float4( 0, 0, 0, 0 );
 
@@ -88,8 +85,41 @@ HitInfo FirePrimaryRay()
 	ray.TMin = 0;
 	ray.TMax = 100000;
 
+    // The view weapon receives scene lighting, with its own first-person depth range.
+    bool foreground = false;
+    HitInfo coatHit = (HitInfo)0;
+    float coatCoverage = 0;
+    const uint flags = (uint)historyFlags.w;
+    // Screen-door transparency lets both ray-traced scenery and later rasterized sprites show through.
+    bool covered = (flags & 8) == 0 || ((launchIndex.x + 3u * launchIndex.y) & 7u) < 3u;
+    if ((flags & 2) != 0 && covered && all(abs(d) <= 1)) {
+        payload.worldNormal.w = ViewModelRay;
+        TraceRay(SceneBVH, RAY_FLAG_NONE, 0x02, 0, 0, 0, ray, payload);
+        if (id4Lighting.x != 0 && payload.lightColor.w == -8 && payload.worldOrigin.w < .995) {
+            // Resolve fine fur against the actual nearest skin, hand or world.
+            // Only pixels covered by a partially transparent tuft need this ray.
+            coatHit = payload;
+            coatCoverage = saturate(coatHit.worldOrigin.w);
+            payload = (HitInfo)0;
+            payload.worldNormal.w = UndercoatRay;
+            TraceRay(SceneBVH, RAY_FLAG_NONE, 0x02, 0, 0, 0, ray, payload);
+            // Inside the silhouette the skin already contains the dense undercoat.
+            // Outside it, account for the translucency of overlapping loose fibres.
+            if (payload.colorAndDistance.w <= 0) {
+                HitInfo transmission = (HitInfo)0;
+                transmission.worldNormal.w = CoatTransmissionRay;
+                transmission.lightColor.x = 1;
+                TraceRay(SceneBVH, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, 0x02, 0, 0, 0, ray, transmission);
+                coatCoverage = max(coatCoverage, 1.0-transmission.lightColor.x);
+            }
+        }
+        if (payload.colorAndDistance.w > 0) {
+            payload.worldNormal.w = ViewModelRay;
+            foreground = true;
+        } else payload = (HitInfo)0;
+    }
 	// Trace the ray
-	TraceRay(
+	if (!foreground) TraceRay(
 		// Parameter name: AccelerationStructure
 		// Acceleration structure
 		SceneBVH,
@@ -102,7 +132,7 @@ HitInfo FirePrimaryRay()
 		// Instance inclusion mask, which can be used to mask out some geometry to
 		// this ray by and-ing the mask with a geometry mask. The 0xFF flag then
 		// indicates no geometry will be masked
-		0xFF,
+		0xFD,
 
 		// Parameter name: RayContributionToHitGroupIndex
 		// Depending on the type of ray, a given object can have several hit
@@ -142,9 +172,25 @@ HitInfo FirePrimaryRay()
 		payload
 	);
 
-	if (id4Lighting.x != 0 && payload.colorAndDistance.w > 0) {
+    const bool sky = payload.lightColor.w == SkyPortalSurface;
+	if (sky || (id4Lighting.x != 0 && (payload.colorAndDistance.w > 0 || coatCoverage > 0))) {
         // Resolve per-pixel material lighting before the legacy light-buffer blur.
-        gOutput[launchIndex] = float4(payload.colorAndDistance.rgb * payload.lightColor.rgb, 1);
+        float3 color = payload.colorAndDistance.rgb * payload.lightColor.rgb;
+        if (sky) color /= sceneExposure;
+        // The view weapon uses calibrated albedo. Compensate for the legacy world texture gain.
+        if (foreground) color = ViewModelColor(color, flags);
+        if (coatCoverage > 0) {
+            float3 furColor = ViewModelColor(coatHit.colorAndDistance.rgb * coatHit.lightColor.rgb, flags);
+            color = pow(lerp(pow(max(color,0),2.2), pow(max(furColor,0),2.2), coatCoverage),1.0/2.2);
+            if (coatCoverage >= .5 || payload.colorAndDistance.w <= 0) {
+                payload = coatHit;
+                payload.worldNormal.w = ViewModelRay;
+            }
+        }
+        if (!foreground && brazierCount > 0)
+            color = BrazierLight(color, ray.Origin, normalize(ray.Direction), length(payload.worldOrigin.xyz-ray.Origin));
+        // The compositor uses alpha to keep nearby light blur and screen-space AO off the sky.
+        gOutput[launchIndex] = float4(color, sky ? coatCoverage : 1);
         gLightOutput[launchIndex] = float4(1,1,1,1);
         return payload;
     }
@@ -179,26 +225,43 @@ float getFogFactor( float d )
 [shader( "raygeneration" )]
 void RayGen()
 {
-	HitInfo hit = FirePrimaryRay();
-
     uint2 launchIndex = DispatchRaysIndex().xy;
+    const uint2 dimensions = DispatchRaysDimensions().xy;
+    // Sample the projected sprite quads in their own world planes. The small
+    // visibility grids are independent of render resolution and camera depth.
+    for (uint i = launchIndex.y * dimensions.x + launchIndex.x; i < (uint)spriteSkyCount * 64;
+         i += dimensions.x * dimensions.y) {
+        const uint slot = i / 64;
+        const uint2 cell = uint2(i % 8, (i / 8) % 8);
+        const float2 uv = float2(cell) / 7;
+        SpriteSkyReceiver sprite = spriteSkyReceivers[slot];
+        const float3 p = lerp(lerp(sprite.corners[0].xyz, sprite.corners[1].xyz, uv.x),
+                              lerp(sprite.corners[3].xyz, sprite.corners[2].xyz, uv.x), uv.y);
+        const float visibility = Id4SkyVisibility(p, skyLightDirection, (int)id4Lighting.w);
+        spriteSkyTexture[uint2(slot % 64, slot / 64) * 8 + cell] = float4(sprite.energy.rgb * visibility, 1);
+    }
+	HitInfo hit = FirePrimaryRay();
     const bool surface = hit.colorAndDistance.w > 0;
-    const float4 world = float4(hit.worldOrigin.xyz, 1);
+    const bool sky = hit.lightColor.w == SkyPortalSurface;
+    const float4 world = sky ? float4(hit.worldOrigin.xyz - timeViewOrg.yzw, 0) : float4(hit.worldOrigin.xyz, 1);
     const float4 clip = surface ? mul(currentViewProjection, world) : 0;
     if (historyFlags.z != 0) {
-        const float viewDepth = surface ? max(clip.w, 0.1) : 1000.0;
+        const float viewDepth = surface && !sky ? max(clip.w, 0.1) : 1000.0;
         // Encode non-reversed D3D depth from the positive camera-space distance.
         gSceneDepth[launchIndex] = saturate((1 - 0.1 / viewDepth) * (1000.0 / 999.9));
     }
     float modelDepth = 0;
-    if (surface && (historyFlags.w != 0 || (id4Lighting.z != 0 && hit.worldNormal.w == 1))) {
+    const bool foreground = surface && hit.worldNormal.w == 2;
+    if (foreground) modelDepth = 0.1;
+    // A portal has infinite scenery depth but still masks sprites behind its opening.
+    else if (surface && (sky || ((uint)historyFlags.w & 1) != 0 || (id4Lighting.z != 0 && hit.worldNormal.w == 1))) {
         const float3 forwardView = mul(projectionI, float4(0, 0, 1, 1)).xyz;
         const float3 forward = normalize(mul(viewI, float4(forwardView, 0)).xyz);
         modelDepth = dot(hit.worldOrigin.xyz - timeViewOrg.yzw, forward);
     }
     if (historyFlags.x != 0) {
         float2 motion = 0;
-        if (surface && clip.w > 0.1 && historyFlags.y != 0) {
+        if (surface && !foreground && clip.w > 0.1 && historyFlags.y != 0) {
             const float4 previous = mul(previousViewProjection, world);
             if (previous.w > 0.1)
                 motion = (previous.xy / previous.w - clip.xy / clip.w) *
@@ -253,7 +316,7 @@ void RayGen()
 			// Instance inclusion mask, which can be used to mask out some geometry to
 			// this ray by and-ing the mask with a geometry mask. The 0xFF flag then
 			// indicates no geometry will be masked
-			0xFF,
+			0xFD,
 
 			// Parameter name: RayContributionToHitGroupIndex
 			// Depending on the type of ray, a given object can have several hit

@@ -1,3 +1,4 @@
+#include <algorithm>
 // d3d12_main.cpp
 //
 
@@ -52,6 +53,9 @@ ComPtr<ID3D12StateObject>					 m_rtStateObject;
 // ComPtr<ID3D12Resource> m_outputLightResource;
 tr_texture*									 albedoTexture;
 tr_texture* modelDepthTexture;
+tr_texture* spriteSkyTexture;
+std::vector<DxrtSpriteSkyReceiver> spriteSkyReceivers;
+static ComPtr<ID3D12Resource> spriteSkyUpload;
 tr_texture*									 lightTexture;
 tr_texture*									 uiTexture;
 tr_texture*									 compositeTexture;
@@ -73,30 +77,48 @@ uint32_t									 m_cameraBufferSize = 0;
 
 bool raytracingDataInit = false;
 
+static void DXRT_ProfileVideoMemory(const char* stage);
 #include "d3d12_nvidia.cpp"
 #include "d3d12_framegen.cpp"
 static float nvidiaFovX, nvidiaFovY;
 
-void										 GL_WaitForPreviousFrame()
+static void DXRT_SignalWork()
 {
-	// WAITING FOR THE FRAME TO COMPLETE BEFORE CONTINUING IS NOT BEST PRACTICE.
-	// This is code implemented as such for simplicity. The D3D12HelloFrameBuffering
-	// sample illustrates how to use fences for efficient resource usage and to
-	// maximize GPU utilization.
+	ThrowIfFailed(m_commandQueue->Signal(m_fence.Get(), ++m_fenceValue));
+}
 
-	// Signal and increment the fence value.
+static void DXRT_WaitForWork()
+{
 	const UINT64 fence = m_fenceValue;
-	ThrowIfFailed( m_commandQueue->Signal( m_fence.Get(), fence ) );
-	m_fenceValue++;
-
-	// Wait until the previous frame is finished.
-	if( m_fence->GetCompletedValue() < fence )
-	{
-		ThrowIfFailed( m_fence->SetEventOnCompletion( fence, m_fenceEvent ) );
-		WaitForSingleObject( m_fenceEvent, INFINITE );
+	UINT64 done = m_fence->GetCompletedValue();
+	if (done < fence) {
+		ThrowIfFailed(m_fence->SetEventOnCompletion(fence, m_fenceEvent));
+		bool reported = false;
+		do {
+			// This is also the SDL window thread. Service synchronous window
+			// messages during long driver waits without consuming queued input.
+			const DWORD wait = MsgWaitForMultipleObjectsEx(1, &m_fenceEvent, 250, QS_SENDMESSAGE, 0);
+			if (wait == WAIT_FAILED) ThrowIfFailed(HRESULT_FROM_WIN32(GetLastError()));
+			if (wait == WAIT_OBJECT_0 + 1) {
+				MSG msg;
+				PeekMessage(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+			}
+			done = m_fence->GetCompletedValue();
+			if (wait == WAIT_TIMEOUT && !reported) {
+				ri.Printf(PRINT_DEVELOPER, "DXRT: long GPU wait, completed %llu of %llu\n", done, fence);
+				reported = true;
+			}
+		} while (done < fence);
 	}
-
+	if (done == UINT64_MAX) ThrowIfFailed(m_device->GetDeviceRemovedReason());
 	m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
+}
+
+// Map changes, shutdown and readback need a full drain of the queue.
+void GL_WaitForPreviousFrame()
+{
+	DXRT_SignalWork();
+	DXRT_WaitForWork();
 }
 
 /*
@@ -129,7 +151,9 @@ void GL_InitRaytracing( int width, int height )
 			{ 1 /*t1*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_SRV /*megatexture*/, 4 },
             { 2 /*u2*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 8 },
             { 3 /*u3*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 9 },
-            { 4 /*u4*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 10 } } );
+            { 4 /*u4*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 10 },
+            { 2 /*t2*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 11 },
+            { 5 /*u5*/, 1, 0, D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 12 } } );
 
 		m_rayGenSignature = rsc.Generate( m_device.Get(), true );
 	}
@@ -189,7 +213,7 @@ void GL_InitRaytracing( int width, int height )
 	m_anyHitLibrary = nv_helpers_dx12::CompileShaderLibrary( L"base/shaders/AnyHit.hlsl" );
 	// #DXR Extra - Another ray type
 	m_shadowLibrary = nv_helpers_dx12::CompileShaderLibrary( L"base/shaders/ShadowRay.hlsl" );
-	pipeline.AddLibrary( m_shadowLibrary.Get(), { L"ShadowClosestHit", L"ShadowMiss" } );
+	pipeline.AddLibrary( m_shadowLibrary.Get(), { L"ShadowClosestHit", L"ShadowMiss", L"SkyClosestHit", L"SkyMiss" } );
 
 	m_secondHitLibrary = nv_helpers_dx12::CompileShaderLibrary( L"base/shaders/HitSecond.hlsl" );
 	pipeline.AddLibrary( m_secondHitLibrary.Get(), { L"SecondClosestHit", L"SecondMiss" } );
@@ -202,7 +226,7 @@ void GL_InitRaytracing( int width, int height )
 	pipeline.AddLibrary( m_rayGenLibrary.Get(), { L"RayGen" } );
 	pipeline.AddLibrary( m_missLibrary.Get(), { L"Miss" } );
 	pipeline.AddLibrary( m_hitLibrary.Get(), { L"ClosestHit" } );
-	pipeline.AddLibrary( m_anyHitLibrary.Get(), { L"InteractionAnyHit" } );
+	pipeline.AddLibrary( m_anyHitLibrary.Get(), { L"InteractionAnyHit", L"SkyCoverageAnyHit" } );
 
 	// 3 different shaders can be invoked to obtain an intersection: an
 	// intersection shader is called
@@ -225,6 +249,7 @@ void GL_InitRaytracing( int width, int height )
 	// Hit group for all geometry when hit by a shadow ray
 	pipeline.AddHitGroup( L"ShadowHitGroup", L"ShadowClosestHit" );
 	pipeline.AddHitGroup( L"SecondHitGroup", L"SecondClosestHit" );
+	pipeline.AddHitGroup( L"SkyHitGroup", L"SkyClosestHit", L"SkyCoverageAnyHit" );
 
 	// The following section associates the root signature to each shader. Note
 	// that we can explicitly show that some shaders share the same root signature
@@ -236,12 +261,12 @@ void GL_InitRaytracing( int width, int height )
 	pipeline.AddRootSignatureAssociation( m_missSignature.Get(), { L"Miss" } );
 	pipeline.AddRootSignatureAssociation( m_hitSignature.Get(), { L"HitGroup" } );
 	// #DXR Extra - Another ray type
-	pipeline.AddRootSignatureAssociation( m_shadowSignature.Get(), { L"ShadowHitGroup" } );
+	pipeline.AddRootSignatureAssociation( m_shadowSignature.Get(), { L"ShadowHitGroup", L"SkyHitGroup" } );
 	// #DXR Extra - Another ray type
-	pipeline.AddRootSignatureAssociation( m_missSignature.Get(), { L"Miss", L"ShadowMiss" } );
+	pipeline.AddRootSignatureAssociation( m_missSignature.Get(), { L"ShadowMiss", L"SkyMiss" } );
 
 	pipeline.AddRootSignatureAssociation( m_hitSecondSignature.Get(), { L"SecondHitGroup" } );
-	pipeline.AddRootSignatureAssociation( m_missSignature.Get(), { L"Miss", L"SecondMiss" } );
+	pipeline.AddRootSignatureAssociation( m_missSignature.Get(), { L"SecondMiss" } );
 
 	// The payload size defines the maximum size of the data carried by the rays,
 	// ie. the the data
@@ -281,6 +306,10 @@ void GL_InitRaytracing( int width, int height )
     InitNvidiaTextures(width, height);
     tr_create_texture_2d(renderer,width,height,tr_sample_count_1,tr_format_r32_float,1,NULL,false,
         tr_texture_usage_sampled_image | tr_texture_usage_storage_image,&modelDepthTexture);
+    tr_create_texture_2d(renderer, spriteSkyAtlasSize, spriteSkyAtlasSize, tr_sample_count_1,
+        tr_format_r16g16b16a16_float, 1, nullptr, false, tr_texture_usage_sampled_image | tr_texture_usage_storage_image, &spriteSkyTexture);
+    spriteSkyUpload = nv_helpers_dx12::CreateBuffer(m_device.Get(), maxSpriteSkies * sizeof(DxrtSpriteSkyReceiver),
+        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, nv_helpers_dx12::kUploadHeapProps);
 	tr_create_render_target( renderer, width, height, tr_sample_count_1, tr_format_r8g8b8a8_unorm, 1, NULL, tr_format_undefined, NULL, &uiRenderTarget );
 	uiTexture = uiRenderTarget->color_attachments[0];
 
@@ -327,7 +356,7 @@ void GL_InitRaytracing( int width, int height )
 
 	// Camera matrix stuff.
 	{
-		m_cameraBufferSize = 512; // Include previous view-projection and frame data, aligned for a CBV.
+		m_cameraBufferSize = 1024;
 
 		// Create the constant buffer for all matrices
 		m_cameraBuffer = nv_helpers_dx12::CreateBuffer( m_device.Get(), m_cameraBufferSize, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, nv_helpers_dx12::kUploadHeapProps );
@@ -555,12 +584,16 @@ void GL_BeginRendering( int* x, int* y, int* width, int* height )
 	static Uint64 previousStart = 0, frameTicks = 0, fenceTicks = 0;
 	static Uint64 maxFrameTicks = 0, maxFenceTicks = 0;
 	static unsigned frames = 0;
+	static Uint64 samples[120];
 	const bool profile = ri.Cvar_Get("r_dxrtProfile", "0", 0)->integer != 0;
 	const Uint64 start = profile ? SDL_GetPerformanceCounter() : 0;
-	GL_WaitForPreviousFrame();
+	DXRT_WaitForWork();
 	const Uint64 fenceEnd = profile ? SDL_GetPerformanceCounter() : 0;
+	const bool worldReady = profile && blasScratchInFlight;
 	DXRT_RetireAtlasUploads();
+	DXRT_RetireBlasScratch();
 	GL_RetireRawUploads();
+	if (worldReady) DXRT_ProfileVideoMemory("world ready");
 	if (!profile) {
 		previousStart = frameTicks = fenceTicks = maxFrameTicks = maxFenceTicks = frames = 0;
 	} else {
@@ -571,17 +604,18 @@ void GL_BeginRendering( int* x, int* y, int* width, int* height )
 			fenceTicks += fence;
 			maxFrameTicks = (std::max)(maxFrameTicks, frame);
 			maxFenceTicks = (std::max)(maxFenceTicks, fence);
+			samples[frames] = frame;
 			if (++frames == 120) {
+				std::sort(samples, samples + frames);
 				const double ms = 1000.0 / SDL_GetPerformanceFrequency();
-				Com_Printf("DXRT: frame %.2f ms avg / %.2f ms max, GPU fence %.2f ms avg / %.2f ms max\n",
-					frameTicks * ms / frames, maxFrameTicks * ms,
+				Com_Printf("DXRT: frame %.2f ms avg / %.2f ms max / %.2f ms p99, GPU fence %.2f ms avg / %.2f ms max\n",
+					frameTicks * ms / frames, maxFrameTicks * ms, samples[118] * ms,
 					fenceTicks * ms / frames, maxFenceTicks * ms);
 				frameTicks = fenceTicks = maxFrameTicks = maxFenceTicks = frames = 0;
 			}
 		}
 		previousStart = start;
 	}
-	GL_UpdateUI();
 
 	*x = *y = 0;
 	*width	= glConfig.vidWidth;
@@ -638,7 +672,7 @@ extern bool g_clHwOnlyFrame;
 
 void GL_EndRendering()
 {
-	GL_FlushRawUploads();
+    GL_FlushRawUploads();
     if (!nvidiaFrame.rayScene) {
         ResetNvidiaHistory();
         SetFrameGeneration(false);
@@ -693,6 +727,7 @@ void GL_EndRendering()
 		SubmitFrameGeneration(ppCommandLists, _countof(ppCommandLists));
 		DXRT_CompleteScreenshot();
 		PresentFrameGeneration();
+		DXRT_SignalWork();
 		return;
 	}
 
@@ -782,8 +817,10 @@ void GL_EndRendering()
 	SubmitFrameGeneration(ppCommandLists, _countof(ppCommandLists));
 	DXRT_CompleteScreenshot();
 
-	// Present the frame.
+	// Include any work enqueued by DLSS-G during Present in the fence
+	// protecting the tagged textures and the next allocator reset.
 	PresentFrameGeneration();
+	DXRT_SignalWork();
 }
 
 void GL_Bind( int texnum )
@@ -822,7 +859,7 @@ void GL_FinishDXRLoading()
 
 	// Create a SRV/UAV/CBV descriptor heap. We need 2 entries - 1 UAV for the
 	// raytracing output and 1 SRV for the TLAS
-	m_srvUavHeap = nv_helpers_dx12::CreateDescriptorHeap( m_device.Get(), 11, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, true );
+	m_srvUavHeap = nv_helpers_dx12::CreateDescriptorHeap( m_device.Get(), 13, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, true );
 
 	// Get a handle to the heap memory on the CPU side, to be able to write the
 	// descriptors directly
@@ -878,6 +915,16 @@ void GL_FinishDXRLoading()
     srvHandle.ptr += descriptorSize;
     uavDesc.Format = DXGI_FORMAT_R16G16_FLOAT;
     m_device->CreateUnorderedAccessView(motionTexture->dx_resource, nullptr, &uavDesc, srvHandle);
+    srvHandle.ptr += descriptorSize;
+    D3D12_SHADER_RESOURCE_VIEW_DESC receivers{};
+    receivers.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    receivers.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    receivers.Buffer.NumElements = maxSpriteSkies;
+    receivers.Buffer.StructureByteStride = sizeof(DxrtSpriteSkyReceiver);
+    m_device->CreateShaderResourceView(spriteSkyUpload.Get(), &receivers, srvHandle);
+    srvHandle.ptr += descriptorSize;
+    uavDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    m_device->CreateUnorderedAccessView(spriteSkyTexture->dx_resource, nullptr, &uavDesc, srvHandle);
 
 	{
 		// The SBT helper class collects calls to Add*Program.  If called several
@@ -902,11 +949,13 @@ void GL_FinishDXRLoading()
 		m_sbtHelper.AddMissProgram( L"Miss", {} );
 		m_sbtHelper.AddMissProgram( L"ShadowMiss", {} );
 		m_sbtHelper.AddMissProgram( L"SecondMiss", {} );
+		m_sbtHelper.AddMissProgram( L"SkyMiss", {} );
 
 		// Adding the triangle hit shader
 		m_sbtHelper.AddHitGroup( L"HitGroup", { ( void* )m_vertexBuffer->GetGPUVirtualAddress(), ( UINT64* )m_srvUavHeap->GetGPUDescriptorHandleForHeapStart().ptr } );
 		m_sbtHelper.AddHitGroup( L"ShadowHitGroup", {} );
 		m_sbtHelper.AddHitGroup( L"SecondHitGroup", { heapPointer } );
+		m_sbtHelper.AddHitGroup( L"SkyHitGroup", { (void*)m_vertexBuffer->GetGPUVirtualAddress(), heapPointer } );
 
 		// Compute the size of the SBT given the number of shaders and their
 		// parameters
@@ -974,7 +1023,7 @@ void GL_Render( float x, float y, float z, vec3_t viewaxis[3] )
 	}
 
 	GL_ClearLightPass( lightTexture, m_commandList.Get(), m_commandAllocator.Get() );
-	GL_BuildLightList( x, y, z );
+	const int lightCount = GL_BuildLightList( x, y, z );
 
 	std::vector<DirectX::XMMATRIX> matrices(m_cameraBufferSize / sizeof(DirectX::XMMATRIX));
 
@@ -1095,7 +1144,54 @@ void GL_Render( float x, float y, float z, vec3_t viewaxis[3] )
     nvidiaConstants[4] = nvidiaFrame.Scaled() ? 1.0f : 0.0f;
     nvidiaConstants[5] = nvidiaHistory ? 1.0f : 0.0f;
     nvidiaConstants[6] = nvidiaFrame.useAo || nvidiaFrame.Scaled() ? 1.0f : 0.0f;
-    nvidiaConstants[7] = DXRT_WorldSpriteDepth() || (tr.dxr_refdef.rdflags & RDF_OE_CUSTOM_WORLD) ? 1.0f : 0.0f;
+    int depthFlags = DXRT_WorldSpriteDepth() || (tr.dxr_refdef.rdflags & RDF_OE_CUSTOM_WORLD) ? 1 : 0;
+    const int foreground = RF_FIRST_PERSON | RF_DEPTHHACK;
+    for (int i=0; i<tr.dxr_refdef.num_entities; ++i) {
+        if ((tr.dxr_refdef.entities[i].e.renderfx & foreground) == foreground) {
+            depthFlags |= 2;
+            if (lightingFlags & RDF_OE_WAND_HURT) depthFlags |= 4;
+            if (lightingFlags & RDF_OE_WAND_INVISIBLE) depthFlags |= 8;
+            break;
+        }
+    }
+    nvidiaConstants[7] = (float)depthFlags;
+    nvidiaConstants[8] = DXRT_SceneExposure();
+    const DxrtSkyLight skyLight = DXRT_WorldSkyLight();
+    static_assert(offsetof(DxrtSkyLight, irradiance) == 16 && offsetof(DxrtSkyLight, atlasOrigin) == 32);
+    memcpy(&matrices[7], &skyLight, sizeof(skyLight));
+    ((float*)&matrices[7])[10] = float(spriteSkyReceivers.size()); // c30.z
+    int fires = 0;
+    if (oe2 && frameData[12]) {
+        for (int i = 0; i < tr.dxr_refdef.num_entities && i < MAX_ENTITIES && fires < 32; ++i) {
+            const auto& e = tr.dxr_refdef.entities[i].e;
+            if (e.reType == RT_OE_CAMPFIRE && e.radius > 0) {
+                float* fire = frameData + 128 + 4 * fires++;
+                VectorCopy(e.origin, fire);
+                fire[3] = -2.85f * e.radius; // negative selects the broad ground flame
+                continue;
+            }
+            if (e.reType != RT_MODEL || e.hModel <= 0 || e.hModel >= tr.numModels ||
+                !tr.models[e.hModel] || Q_stricmp(tr.models[e.hModel]->name, "models/oe2hd/brazier/model.md3")) continue;
+            const float scale = e.axis[2][2];
+            if (scale <= 0) continue;
+            float* fire = frameData + 128 + 4 * fires++;
+            VectorCopy(e.origin, fire);
+            fire[2] += 34.f * scale;
+            fire[3] = scale;
+        }
+    }
+    frameData[123] = float(fires);
+    frameData[124] = ri.Milliseconds() * .001f;
+    frameData[125] = float(lightCount);
+    if (!spriteSkyReceivers.empty()) {
+        const D3D12_RANGE noRead{};
+        void* mapped = nullptr;
+        ThrowIfFailed(spriteSkyUpload->Map(0, &noRead, &mapped));
+        const size_t bytes = sizeof(DxrtSpriteSkyReceiver) * spriteSkyReceivers.size();
+        memcpy(mapped, spriteSkyReceivers.data(), bytes);
+        const D3D12_RANGE written{0, bytes};
+        spriteSkyUpload->Unmap(0, &written);
+    }
     // Copy the matrix contents
 	uint8_t* pData;
 	ThrowIfFailed( m_cameraBuffer->Map( 0, nullptr, ( void** )&pData ) );
@@ -1154,7 +1250,17 @@ void GL_Render( float x, float y, float z, vec3_t viewaxis[3] )
         NvidiaBarrier(sceneDepthTexture->dx_resource, nvidiaShaderRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     if (nvidiaFrame.Scaled())
         NvidiaBarrier(motionTexture->dx_resource, nvidiaShaderRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (!spriteSkyReceivers.empty()) {
+        auto barrier = CD3DX12_RESOURCE_BARRIER::Transition(spriteSkyTexture->dx_resource,
+            shaderRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        m_commandList->ResourceBarrier(1, &barrier);
+    }
     m_commandList->DispatchRays(&desc);
+    if (!spriteSkyReceivers.empty()) {
+        auto barrier = CD3DX12_RESOURCE_BARRIER::Transition(spriteSkyTexture->dx_resource,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, shaderRead);
+        m_commandList->ResourceBarrier(1, &barrier);
+    }
     if (nvidiaFrame.useAo || nvidiaFrame.Scaled())
         NvidiaBarrier(sceneDepthTexture->dx_resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nvidiaShaderRead);
     if (nvidiaFrame.Scaled())

@@ -2,13 +2,11 @@
  * Combat.cpp (part 3): the first-person weapon / hands overlay drawn over the
  * 3D view every frame (Canvas_renderView -> Combat_drawWeapon).
  *
- * Bitshape sprite ids: 1 + weapon for the weapon itself; 5 torch, 7 bow
+ * Bitshape sprite ids: 1 + weapon for the weapon itself; 5 Bob, 7 bow
  * string, 8 hammer arm, 0xb staff glow are extra layers.
  */
 #include "game.h"
-#ifdef OE2_DLC01
 #include "oe_vm.h"
-#endif
 
 #define MOD_WEAPON_HAND_POS 0x4613cu /* 11 x {s16 idleX, idleY, swingX, swingY}: weapon screen offsets */
 #define MOD_WEAPON_GLOW     0x46174u /* u8 [weapon*4 + frame]: blend mode of the wand glow layer */
@@ -16,9 +14,37 @@
 
 static int handPos(int weapon, int field) { return ModData_s16(&g_mod, MOD_WEAPON_HAND_POS + weapon * 8 + field * 2); }
 
-static void drawSprite(int sprite, int frame, int x, int y, int mode, int blend, int flip)
+static int drawSprite(int sprite, int frame, int x, int y, int mode, int blend, int flip)
 {
+	int kind = 0;
+	if ((sprite == 3 || sprite == 4) && frame >= 0 && frame <= 3) kind = OE_HWSRC_DAGGER_VIEW;
+	else if (sprite == 8 && frame <= 1) kind = OE_HWSRC_BLADE_VIEW;
+	else if (sprite >= 9 && sprite <= 11 && frame <= 1) kind = OE_HWSRC_HANDS_VIEW;
+	if (kind && mode == 0) {
+		Render *render = g_app->render;
+		Canvas *cv = g_app->canvas;
+		oeHdSprite_t view;
+		int effects = blend, variant = 0;
+		if (cv->viewX != cv->destX || cv->viewY != cv->destY) effects |= OE_VIEW_STEPPING;
+		memset(&view, 0, sizeof(view));
+		if (kind == OE_HWSRC_HANDS_VIEW) {
+			WeaponInfo *wp = &g_app->combat->weapons[g_app->player->ce.weapon];
+			variant = sprite - 9;
+			if (g_app->player->ammo[wp->ammoType] >= wp->ammoUsage) variant |= 4;
+		}
+		view.source = OE_HWSRC(kind, (effects << 16) | (variant << 8) | frame);
+		view.x = x; view.y = y; view.flip = flip;
+		if (render->drunkLevel) {
+			view.x += render->oscOut[3] * Brew_screenScale();
+			view.y += render->oscOut[4] * Brew_screenScale();
+		}
+		view.drawW = view.drawH = Render_spriteRefW(render) / 2;
+		view.width = render->width; view.height = render->height;
+		view.pitch = render->fbDib->nPitch >> 1;
+		if (trap_HdSprite(&view, render->framebuffer)) return 1;
+	}
 	Render_draw2DSprite(g_app->render, sprite, frame, x, y, mode, blend, 0x100, flip);
+	return 0;
 }
 
 /* weapon space (x 0..64 around the centre, y up from the bottom) to the
@@ -47,8 +73,8 @@ void Combat_drawWeapon(Combat *combat)
 	if (app->hud->damageDirUntil > now && app->hud->damageFlash > 0)
 		blend = 8; /* red flash while hurt */
 
-	int w = OE2_WEAPON_STATS(player->ce.weapon);
-	WeaponInfo *wp = OE2_PLAYER_WEAPON(player->ce.weapon);
+	int w = player->ce.weapon;
+	WeaponInfo *wp = &g_app->combat->weapons[player->ce.weapon];
 
 	if (player->statusEffects[9].turns != 0) {
 		/* invisible: drawn see-through, no animation */
@@ -166,28 +192,39 @@ void Combat_drawWeapon(Combat *combat)
 	if (x < 0)
 		x = 0;
 
-	w = OE2_WEAPON_STATS(player->ce.weapon);
+	w = player->ce.weapon;
 	int mode = 0;
-#ifdef OE2_DLC01
-	if (player->ce.weapon == OE2_DRAGON_BREATH_WEAPON) {
-		/* OE1's weapon has its own untouched idle and firing sprites. */
-		oeHdSprite_t hd;
-		const int poseY = frame == 1 ? 0 : 15;
-		const int stockPoseY = handPos(w, frame == 1 ? 3 : 1) - 0x40;
-		memset(&hd, 0, sizeof(hd));
-		hd.source = OE_HWSRC(OE_HWSRC_DLC01_BREATH, frame == 1);
-		hd.x = screenX(scale, shakeX);
-		hd.y = screenY(scale, shakeY + poseY + oy - stockPoseY);
-		hd.drawW = hd.drawH = Render_spriteRefW(render) / 2;
-		hd.width = render->width;
-		hd.height = render->height;
-		hd.pitch = render->fbDib->nPitch >> 1;
-		if (trap_HdSprite(&hd, render->framebuffer)) return;
+	if ((w == 0 || w == 1) && (frame == 0 || frame == 1)) {
+		oeHdSprite_t view;
+		int kind = w == 0 ? OE_HWSRC_WAND_VIEW : OE_HWSRC_STAFF_VIEW;
+		int glow = w == 0 ? cv->f2cc : 0;
+		int effects = blend;
+		if (cv->viewX != cv->destX || cv->viewY != cv->destY)
+			effects |= OE_VIEW_STEPPING;
+		memset(&view, 0, sizeof(view));
+		view.source = OE_HWSRC(kind, (effects << 16) | (glow << 8) | frame);
+		view.x = x;
+		view.y = y;
+		view.flip = flip;
+		view.drawW = view.drawH = Render_spriteRefW(render) / 2;
+		if (w == 1) {
+			/* Both authored swing poses share the same wrist origin on the HUD. */
+			view.x = screenX(scale, handPos(w, 0) + shakeX);
+			if (view.x < 0) view.x = 0;
+			if (frame == 1) view.y = screenY(scale, wy + handPos(w, 1) - handPos(w, 3));
+		}
+		if (render->drunkLevel) {
+			view.x += render->oscOut[3] * s;
+			view.y += render->oscOut[4] * s;
+		}
+		view.width = render->width;
+		view.height = render->height;
+		view.pitch = render->fbDib->nPitch >> 1;
+		if (trap_HdSprite(&view, render->framebuffer)) return;
 	}
-#endif
 	switch (w) {
 	case 7: /* hammer: arm layer, then the head */
-		drawSprite(8, frame, x, y, 0, blend, flip);
+		if (drawSprite(8, frame, x, y, 0, blend, flip)) return;
 		if (frame == 0) {
 			frame = now / 200 % 4 + 2;
 			x = screenX(scale, wx - 0x13);
@@ -199,12 +236,34 @@ void Combat_drawWeapon(Combat *combat)
 		mode = 4;
 		break;
 
-	case 4: /* torch: flame flickers while idle */
+	case 4: {
+		const int controlled = player->isFamiliar != 0;
+		const int pose = controlled || frame ? 1 : Render_getFlickerFrame(render, now);
+		int effects = blend;
+		oeHdSprite_t bob;
+		if (controlled && Options_bobFirstPerson())
+			return;
+		if (cv->viewX != cv->destX || cv->viewY != cv->destY)
+			effects |= OE_VIEW_STEPPING;
+		memset(&bob, 0, sizeof(bob));
+		bob.source = OE_HWSRC(controlled ? OE_HWSRC_BOB_CRAWL : OE_HWSRC_BOB_HELD, (effects << 16) | pose);
+		bob.x = x;
+		bob.y = y;
+		if (render->drunkLevel) {
+			bob.x += render->oscOut[3] * s;
+			bob.y += render->oscOut[4] * s;
+		}
+		bob.drawW = bob.drawH = Render_spriteRefW(render) / 2;
+		bob.width = render->width;
+		bob.height = render->height;
+		bob.pitch = render->fbDib->nPitch >> 1;
+		if (trap_HdSprite(&bob, render->framebuffer)) return;
 		if (frame == 0) {
 			drawSprite(5, 0, x, y, 0, blend, flip);
-			frame = Render_getFlickerFrame(app->render, (int)GETUPTIMEMS());
+			frame = pose;
 		}
 		break;
+	}
 
 	case 1:
 		drawSprite(2, frame, x, y, 0, blend, flip);
@@ -218,7 +277,7 @@ void Combat_drawWeapon(Combat *combat)
 			drawSprite(7, (now / 250 & 3) + 2, x, y, 4, blend, flip);
 		break;
 
-	case 0: { /* bare hands / sling */
+	case 0: { /* golden wand */
 		drawSprite(1, frame, x, y, 0, blend, flip);
 		int m = cv->f2cc;
 		if (m != 0xc) {
@@ -242,7 +301,7 @@ void Combat_drawWeapon(Combat *combat)
 				frame = 0;
 			else
 				glow = now / 200 & 3;
-			drawSprite(w + 1, frame, x, y, 0, blend, flip);
+			if (drawSprite(w + 1, frame, x, y, 0, blend, flip)) return;
 			if (!idle || glow == -1)
 				return;
 			int cur = player->ce.weapon;

@@ -90,6 +90,8 @@ copy /y "$(OeRoot)base\default.cfg" "$(OutDir)base\default.cfg"</Command>
     <ClCompile Include="..\src\client\cl_mod.c" />
     <ClCompile Include="..\src\client\cl_scrn.c" />
     <ClCompile Include="..\src\client\cl_hw.c" />
+    <ClCompile Include="..\src\client\cl_wallmodel.c" />
+    <ClCompile Include="..\src\client\cl_oe2models.c" />
     <ClCompile Include="..\src\client\cl_dsmap.c" />
     <ClCompile Include="..\src\client\cl_dsimage.c" />
     <ClCompile Include="..\src\client\cl_ui.c" />

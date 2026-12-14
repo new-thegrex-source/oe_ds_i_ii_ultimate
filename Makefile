@@ -27,7 +27,7 @@ HEADLESS_SRC = $(SERVER_SRC) $(QCOMMON:%=src/qcommon/%.c) $(ZLIB:%=src/zlib/%.c)
            src/sys/con_tty.c src/sys/con_log.c src/sys/sys_main.c src/sys/sys_unix.c src/null/cl_null.c src/renderer/tr_oe_sprite2d.c src/renderer/tr_oe_raster.c src/renderer/tr_oe_palette.c src/renderer/tr_oe_primitives.c src/renderer/tr_rpg_map.c
 CLIENT_SRC = $(SERVER_SRC) $(QCOMMON:%=src/qcommon/%.c) $(ZLIB:%=src/zlib/%.c) $(OE:%=src/oe/%.c) src/sdl/sdl_xinput.c src/sdl/sdl_gamepad.c \
            $(wildcard src/renderer/*.c) src/client/cl_console.c src/client/cl_keys.c src/client/cl_main.c src/client/cl_network.c \
-           src/client/cl_mod.c src/client/cl_scrn.c src/client/cl_hw.c src/client/cl_dsmap.c src/client/cl_dsimage.c src/client/cl_ui.c src/sdl/sdl_gamma.c src/sdl/sdl_glimp.c src/sdl/sdl_input.c \
+           src/client/cl_mod.c src/client/cl_scrn.c src/client/cl_hw.c src/client/cl_wallmodel.c src/client/cl_oe2models.c src/client/cl_dsmap.c src/client/cl_dsimage.c src/client/cl_ui.c src/sdl/sdl_gamma.c src/sdl/sdl_glimp.c src/sdl/sdl_input.c \
            src/sys/con_tty.c src/sys/con_log.c src/sys/sys_main.c src/sys/sys_unix.c \
            $(addprefix src/jpeg-6b/,jcapimin.c jchuff.c jcinit.c jccoefct.c jccolor.c jfdctflt.c jcdctmgr.c \
              jcphuff.c jcmainct.c jcmarker.c jcmaster.c jcomapi.c jcparam.c jcprepct.c jcsample.c jdapimin.c \

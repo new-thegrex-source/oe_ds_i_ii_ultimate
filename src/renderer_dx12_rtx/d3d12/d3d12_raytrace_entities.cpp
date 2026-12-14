@@ -10,7 +10,9 @@
 
 constexpr int firstGrassInstance = MAX_ENTITIES + 1; // Slot zero is the world.
 constexpr int worldCutoutInstance = firstGrassInstance + DXRT_MAX_GRASS_BATCHES;
-constexpr int MAX_VISEDICTS = worldCutoutInstance + 1;
+constexpr int firstTreeInstance = worldCutoutInstance + 1;
+constexpr int MAX_VISEDICTS = firstTreeInstance + 3 * 2; // trunk and crown for each original palette
+constexpr int grassLayers[] = {0, 1, 3, 6, 10};
 
 nv_helpers_dx12::TopLevelASGenerator m_topLevelASGenerator;
 AccelerationStructureBuffers		 m_topLevelASBuffers;
@@ -22,6 +24,7 @@ int									 r_currentDxrEntities = -1;
 struct dxrMeshIntance_t
 {
 	int startVertex;
+	int forestPalette;
 };
 
 dxrMeshIntance_t				meshInstanceData[MAX_VISEDICTS];
@@ -74,6 +77,31 @@ int GL_GetCurrentFrame( trRefEntity_t* currententity, int frame )
 	// }
 
 	return frame;
+}
+
+static void AddDarkForest(const DxrtForest& forest)
+{
+	using namespace DirectX;
+	if (forest.trees.empty() || (tr.dxr_refdef.rdflags & RDF_NOWORLDMODEL)) return;
+	const bool models = ri.Cvar_Get("oe_replaceSpritesWithModels", "1", CVAR_ARCHIVE)->integer &&
+		forest.models[0] && forest.models[1] && forest.models[0]->buffers.pResult && forest.models[1]->buffers.pResult;
+	const auto* meshes = models ? forest.models : forest.sprites;
+	for (int part = 0; part < 2; ++part) {
+		if (!meshes[part]->buffers.pResult) return;
+		for (int zone = 0; zone < 3; ++zone)
+			meshInstanceData[firstTreeInstance + 2*zone + part] = {meshes[part]->startSceneVertex, zone};
+	}
+	const auto& eye = tr.dxr_refdef.vieworg;
+	for (const auto& tree : forest.trees) {
+		const float angle = models ? tree.yaw : std::atan2(eye[1]-tree.y, eye[0]-tree.x);
+		const auto transform = XMMatrixScaling(tree.width, tree.width, tree.height) *
+			XMMatrixRotationZ(angle) * XMMatrixTranslation(tree.x, tree.y, -.35f);
+		const auto trunk = XMMatrixTranslation(0, 0, models ? -3.f : 0.f) * transform;
+		const auto crown = XMMatrixTranslation(0, models ? 1.f : -2.f, models ? 45.f : 49.f) * transform;
+		const int slot = firstTreeInstance + tree.palette * 2;
+		m_topLevelASGenerator.AddInstance(meshes[0]->buffers.pResult.Get(), trunk, slot, 0xFD);
+		m_topLevelASGenerator.AddInstance(meshes[1]->buffers.pResult.Get(), crown, slot + 1, 0xFD);
+	}
 }
 
 void GL_CreateTopLevelAccelerationStructs( bool forceUpdate )
@@ -140,37 +168,45 @@ void GL_CreateTopLevelAccelerationStructs( bool forceUpdate )
 		// Add in the BSP world.
 		extern dxrMesh_t* DXRT_ActiveWorldMesh();
 		dxrMesh_t* world = DXRT_ActiveWorldMesh();
+		static const DirectX::XMMATRIX worldmatrix = DirectX::XMMatrixIdentity();
 		if (world && world->buffers.pResult)
 		{
-			// World matrix is always a identity.
-			static DirectX::XMMATRIX worldmatrix = DirectX::XMMatrixIdentity();
 			meshInstanceData[0].startVertex = world->startSceneVertex;
-			m_topLevelASGenerator.AddInstance( world->buffers.pResult.Get(), worldmatrix, 0, 0xFF );
-			extern dxrMesh_t* DXRT_ActiveWorldCutouts();
-			dxrMesh_t* cutouts = DXRT_ActiveWorldCutouts();
-			if (cutouts && cutouts->buffers.pResult) {
-				meshInstanceData[worldCutoutInstance].startVertex = cutouts->startSceneVertex;
-				m_topLevelASGenerator.AddInstance(cutouts->buffers.pResult.Get(), worldmatrix, worldCutoutInstance, 0xFF);
-			}
+			m_topLevelASGenerator.AddInstance( world->buffers.pResult.Get(), worldmatrix, 0, 0xFD );
+		}
+		extern dxrMesh_t* DXRT_ActiveWorldCutouts();
+		dxrMesh_t* cutouts = DXRT_ActiveWorldCutouts();
+		if (cutouts && cutouts->buffers.pResult) {
+			meshInstanceData[worldCutoutInstance].startVertex = cutouts->startSceneVertex;
+			m_topLevelASGenerator.AddInstance(cutouts->buffers.pResult.Get(), worldmatrix, worldCutoutInstance, 0xFD);
 		}
 
+		if (world) AddDarkForest(DXRT_DarkForest());
 		if (world && DXRT_IdTech4LightingActive()) {
 			const float seconds = float(ri.Milliseconds() % 120000) * (1.0f / 1000.0f);
 			int instance = firstGrassInstance;
+			const int density = ri.Cvar_Get("r_oeGrassDensity", "3", CVAR_ARCHIVE)->integer;
+			const int blades = grassLayers[std::clamp(density, 0, 4)];
 			for (const auto& batch : DXRT_GrassBatches()) {
 				if (!batch.mesh->buffers.pResult) continue;
 				// The blade mesh starts at z=0. Shear along the wind and then translate
 				// to the floor, keeping roots fixed without rebuilding the grass BLAS.
 				const float gust = 0.15f * std::sin(seconds * 3.14159265f + batch.phase) +
 					0.055f * std::sin(seconds * 6.28318531f + batch.phase);
-				const auto wind = DirectX::XMMatrixSet(
-					1, 0, 0, 0,
-					0, 1, 0, 0,
-					0.10f + gust, 0.045f + gust * 0.45f, 1, 0,
-					0, 0, batch.floorZ, 1);
 				meshInstanceData[instance].startVertex = batch.mesh->startSceneVertex;
-				// Thin foliage receives world shadows. Keep it out of the world shadow/AO rays.
-				m_topLevelASGenerator.AddInstance(batch.mesh->buffers.pResult.Get(), wind, instance++, 0x01);
+				for (int layer = 0; layer < blades; ++layer) {
+					const float azimuth = layer * 2.39996323f + batch.phase;
+					const float radius = .195f * std::sqrt(float(layer));
+					const float height = 1.f - .55f * radius + .07f * std::sin(azimuth * 3);
+					const auto wind = DirectX::XMMatrixSet(
+						1, 0, 0, 0, 0, 1, 0, 0,
+						radius * std::cos(azimuth) + gust * height,
+						radius * std::sin(azimuth) + gust * .45f, height, 0,
+						radius * 3.f * std::cos(azimuth + 1.4f),
+                        radius * 3.f * std::sin(azimuth + 1.4f), batch.floorZ, 1);
+					m_topLevelASGenerator.AddInstance(batch.mesh->buffers.pResult.Get(), wind, instance, 0x01);
+				}
+				++instance;
 			}
 		}
 
@@ -199,7 +235,11 @@ void GL_CreateTopLevelAccelerationStructs( bool forceUpdate )
 				continue;
 			}
 
-			if (i + 1 < MAX_VISEDICTS) meshInstanceData[i + 1].startVertex = mesh->startSceneVertex;
+			const auto& forest = DXRT_DarkForest();
+			const bool tree = !forest.trees.empty() &&
+				(!_strnicmp(qmodel->name, "models/oe2hd/tree/", 18) || !_strnicmp(qmodel->name, "models/oe2hd/hollow/", 20));
+			const auto& pos = currententity->e.origin;
+			meshInstanceData[i+1] = {mesh->startSceneVertex, tree ? forest.Palette(pos[0], pos[1]) : 0};
 
 			switch( qmodel->type )
 			{
@@ -208,7 +248,12 @@ void GL_CreateTopLevelAccelerationStructs( bool forceUpdate )
 				case MOD_MESH:
 					// if (!currententity->skipShadows)
 					{
-						m_topLevelASGenerator.AddInstance( mesh->buffers.pResult.Get(), ( DirectX::XMMATRIX& )currententity->dxrTransform, i + 1, 0xFF );
+						const int foreground = RF_FIRST_PERSON | RF_DEPTHHACK;
+						const int mask = (currententity->e.renderfx & foreground) == foreground ? 0x02 : 0xFD;
+						// Engine float arrays do not guarantee XMMATRIX alignment.
+                        DirectX::XMMATRIX transform;
+                        memcpy(&transform, currententity->dxrTransform, sizeof(transform));
+                        m_topLevelASGenerator.AddInstance(mesh->buffers.pResult.Get(), transform, i + 1, mask);
 					}
 					// else
 					//{
@@ -245,12 +290,15 @@ void GL_CreateTopLevelAccelerationStructs( bool forceUpdate )
 			m_instanceProperties->Unmap( 0, nullptr );
 		}
 
-		// Ensure TLAS buffers exist/sized for the (possibly empty) instance set.
+		// Size once per world, including both world meshes, the maximum dynamic
+		// entity count, and all vegetation even if density changes mid-level.
+		if (forceUpdate || !m_topLevelASBuffers.pResult || !m_topLevelASBuffers.pScratch || !m_topLevelASBuffers.pInstanceDesc)
 		{
 			UINT64 scratchSize = 0, resultSize = 0, instanceDescsSize = 0;
-			m_topLevelASGenerator.ComputeASBufferSizes( m_device.Get(), true, &scratchSize, &resultSize, &instanceDescsSize );
-			bool needAlloc = forceUpdate || !m_topLevelASBuffers.pResult || !m_topLevelASBuffers.pScratch || !m_topLevelASBuffers.pInstanceDesc;
-			if (needAlloc && resultSize > 0) {
+			const UINT capacity = static_cast<UINT>(2 + MAX_ENTITIES +
+				2 * DXRT_DarkForest().trees.size() + grassLayers[4] * DXRT_GrassBatches().size());
+			m_topLevelASGenerator.ComputeASBufferSizes( m_device.Get(), false, &scratchSize, &resultSize, &instanceDescsSize, capacity );
+			if (resultSize > 0) {
 				m_topLevelASBuffers.pScratch =
 					nv_helpers_dx12::CreateBuffer( m_device.Get(), (scratchSize > 0 ? scratchSize : 1), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nv_helpers_dx12::kDefaultHeapProps );
 				m_topLevelASBuffers.pResult = nv_helpers_dx12::CreateBuffer(

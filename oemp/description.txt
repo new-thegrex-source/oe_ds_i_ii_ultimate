@@ -1,0 +1,2 @@
+oemp: multiplayer architecture bootstrap, based on oe.
+No Orcs multiplayer gameplay is implemented yet.

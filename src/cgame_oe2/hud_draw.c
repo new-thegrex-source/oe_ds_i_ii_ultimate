@@ -625,7 +625,7 @@ void Hud_drawStatusBar(Hud *hud)
 
 	if (player->weapons != 0) {
 		int weapon = ce->weapon;
-		WeaponInfo *w = OE2_PLAYER_WEAPON(weapon);
+		WeaponInfo *w = &app->combat->weapons[weapon];
 		int icon;
 
 		String_setLength(&hud->str1268, 0);

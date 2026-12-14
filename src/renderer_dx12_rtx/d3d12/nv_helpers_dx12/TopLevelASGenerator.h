@@ -106,9 +106,10 @@ public:
 		/// build the acceleration structure
 		UINT64*								  resultSizeInBytes, /// Required GPU memory to store the
 		/// acceleration structure
-		UINT64*								  descriptorsSizeInBytes /// Required GPU memory to store instance
+		UINT64*								  descriptorsSizeInBytes, /// Required GPU memory to store instance
 																	 /// descriptors, containing the matrices,
 																	 /// indices etc.
+		UINT                                  maxInstances = 0
 	);
 
 	/// Enqueue the construction of the acceleration structure on a command list,
@@ -139,7 +140,7 @@ private:
 		ID3D12Resource*			 bottomLevelAS;
 
 		/// Transform matrix
-		const DirectX::XMMATRIX& transform;
+		DirectX::XMMATRIX transform;
 
 		/// Instance ID visible in the shader
 		UINT					 instanceID;

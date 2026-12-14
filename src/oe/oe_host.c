@@ -165,9 +165,15 @@ static struct {
 static void OE_RenderStats_f(void);
 static cvar_t	*vm_oegame;
 static cvar_t	*oe_fast;
+static cvar_t	*oe_rtxSyncGame;
 static cvar_t	*oe_screen;
 static cvar_t	*oe_hd;
 static cvar_t	*oe_hudScale;
+
+static qboolean OE_RtxSyncActive(void) {
+	return oe.hw && !oe.vclock && oe_rtxSyncGame->integer && oe.game &&
+	       !Q_stricmp(oe.game->dir,"oe2") && Cvar_VariableIntegerValue("r_dx12RTXActive");
+}
 
 /* ================================================================ games */
 
@@ -444,14 +450,13 @@ static int OE_SndLoad( int resId ) {
 
 /* ================================================================ the screen */
 
-/* A copy of the presented frame, RGB565 like the game draws it (the client
- * uploads it as is: at the device resolution of the HD mode there is no time
- * for a per-pixel conversion every tick). */
-static void OE_ScreenUpdate( const unsigned short *px, int w, int h, int pitch ) {
+/* Return true only if the previous packed image is byte-identical. The game
+ * still produced a new frame, even when only the hardware scene changed. */
+static qboolean OE_ScreenUpdate( const unsigned short *px, int w, int h, int pitch ) {
 	int y;
 
 	if ( w <= 0 || h <= 0 || w > OE_MAX_SCREEN || h > OE_MAX_SCREEN || pitch < w )
-		return;
+		return qfalse;
 	if ( w != oe.screenW || h != oe.screenH ) {
 		free( oe.rgb565 );
 		for ( oe.texW = 1; oe.texW < w; oe.texW <<= 1 )
@@ -461,10 +466,13 @@ static void OE_ScreenUpdate( const unsigned short *px, int w, int h, int pitch )
 		oe.rgb565 = calloc( (size_t)w * h, sizeof( unsigned short ) );
 		if ( !oe.rgb565 ) {
 			oe.screenW = oe.screenH = 0;
-			return;
+			return qfalse;
 		}
 		oe.screenW = w;
 		oe.screenH = h;
+	} else if ( oe.hw && pitch == w && !memcmp(oe.rgb565, px, (size_t)w * h * sizeof(*px)) ) {
+		oe.screenVersion++;
+		return qtrue;
 	}
 	if ( pitch == w ) {
 		Com_Memcpy( oe.rgb565, px, (size_t)w * h * sizeof( unsigned short ) );
@@ -473,6 +481,7 @@ static void OE_ScreenUpdate( const unsigned short *px, int w, int h, int pitch )
 			Com_Memcpy( oe.rgb565 + (size_t)y * w, px + (size_t)y * pitch, w * sizeof( unsigned short ) );
 	}
 	oe.screenVersion++;
+	return qfalse;
 }
 
 /* The last frame: w x h RGB565 pixels (w per row), for a texture of texW x texH */
@@ -820,9 +829,9 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 			return 0;
 		if ( OE_Range( args[1], ( ( h - 1 ) * pitch + w ) * 2 ) ) {
 			CL_HwPrepareSprites(VMA(1),w,h,pitch);
-			OE_ScreenUpdate( VMA( 1 ), w, h, pitch );
+			qboolean unchanged = OE_ScreenUpdate( VMA( 1 ), w, h, pitch );
 			if ( oe.hw )
-				CL_HwScreen( VMA( 1 ), w, h, pitch );
+				CL_HwScreen( VMA( 1 ), w, h, pitch, unchanged );
 		}
 		return 0;
 	}
@@ -894,6 +903,10 @@ static intptr_t OE_SystemCalls( intptr_t *args ) {
 		if ( !oe.hw || !OE_Range( args[1], 4 * sizeof( int ) ) )
 			return 0;
 		return CL_HwFreeView( VMA( 1 ) );
+	case OE_TRAP_FREE_POSE: {
+		int offset = CL_FreePose( args[1], args[2] );
+		return oe.hw ? 0 : offset;
+	}
 	case OE_TRAP_FREE_MOVE:
 		if ( !OE_Range( args[1], sizeof( oeFreeMove_t ) ) )
 			return 0;
@@ -1813,6 +1826,7 @@ void OE_Init( void ) {
 	Cmd_AddCommand("oe_renderStats",OE_RenderStats_f);
 	vm_oegame = Cvar_Get( "vm_oegame", "0", CVAR_ARCHIVE );	// 0: the DLL if present, else the QVM; 1/2: the QVM
 	oe_fast = Cvar_Get( "oe_fast", "0", CVAR_ARCHIVE );
+	oe_rtxSyncGame = Cvar_Get( "oe_rtxSyncGame", "1", CVAR_ARCHIVE );
 	oe_screen = Cvar_Get( "oe_screen", "", CVAR_ARCHIVE | CVAR_LATCH );	// "": fit the window, "phone": the game's own, or WxH
 	oe_hd = Cvar_Get( "oe_hd", "1", CVAR_ARCHIVE | CVAR_LATCH );	// draw at the window's resolution (DLL module only)
 	oe_hudScale = Cvar_Get( "oe_hudScale", "1", CVAR_ARCHIVE );	// window pixels per game pixel, 0: automatic (read at start)
@@ -2048,7 +2062,8 @@ static qboolean OE_StartModule( void ) {
 	}
 	oe.nextTick = Sys_Milliseconds();
 	if ( oe.hw ) {
-		Com_Printf( "%s: %dx%d, 3D view on the GPU, %d ms timer\n", oe.game->title, w, h, oe.tickMs );
+		int interval = (OE_RtxSyncActive() || oe_fast->integer) ? oe.fastTickMs : oe.tickMs;
+		Com_Printf( "%s: %dx%d, 3D view on the GPU, %d ms timer\n", oe.game->title, w, h, interval );
 	} else if ( scale > 1 ) {
 		Com_Printf( "%s: %dx%d drawn at %dx%d, %d ms timer\n", oe.game->title, w, h, w * scale, h * scale, oe.tickMs );
 	} else {
@@ -2212,7 +2227,15 @@ void OE_Frame( void ) {
 	OE_RenderMetric(0,Sys_Milliseconds()-profileStart);
 	/* the tick re-armed the applet's timer at its end (ISHELL_SetTimer); the deferred screen update happened inside
 	 * that period, so presenting must not delay the next tick */
-	oe.nextTick = Sys_Milliseconds() + ( oe_fast->integer ? oe.fastTickMs : oe.tickMs );
+	if ( OE_RtxSyncActive() ) {
+		/* Maintain the fast clock across renders. Never run a backlog of game
+		 * updates after a slow frame, map load or pause. */
+		oe.nextTick += oe.fastTickMs;
+		if ( oe.nextTick <= profileStart )
+			oe.nextTick = profileStart + oe.fastTickMs;
+	} else {
+		oe.nextTick = Sys_Milliseconds() + ( oe_fast->integer ? oe.fastTickMs : oe.tickMs );
+	}
 	for ( i = 0; i < oe.numShotTicks; i++ ) {
 		if ( oe.shotTicks[i] == oe.tick )
 			OE_WriteShot( oe.tick );

@@ -713,7 +713,6 @@ struct Canvas {
 	int32_t pendingDlcNotice;                      /* startup bytecode index + 1 */
 	int32_t dialogDlcBanner;                       /* map string index + 1 */
 	char exitNames[OE2_DLC_LAST_MAP][64];
-	int32_t dlc01NextText, dlc01TextCount, dlc01ArrivalChecked;
 };
 
 /* original size 0x161060 */
@@ -932,7 +931,6 @@ struct Player {
 	GameSprite *familiarSprite;                    /* +0x268 body left behind while familiar (sprite scale 0x40/0x20) */
 	int32_t lockpickTries;                         /* +0x26c */
 	int32_t f270;                                  /* +0x270 */
-	uint32_t dlc01Quest;
 };
 
 /* original size 0xbbf4 */

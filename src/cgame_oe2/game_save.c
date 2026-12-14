@@ -740,7 +740,6 @@ int Game_savePlayerState(Game *game, OutputStream *os, short mapId, int x, int y
 	OutStream_writeInt(os, app->canvas->gotoAngle);
 	if (Player_saveState(app->player, os) == 0)
 		return 0;
-	Dlc01_Save(os);
 	OutStream_writeInt(os, MAGIC_PLAYER_TAIL);
 	return os->error == 0;
 }
@@ -786,7 +785,9 @@ int Game_loadPlayerHeader(Game *game, InputStream *stream)
 	cv->gotoAngle = Stream_readInt(stream);
 	game->spawnOverride = 0;
 	if (!Player_loadState(app->player, stream)) return 0;
-	Dlc01_Load(stream);
+	/* Keep only equipment supported by the base game when loading a save. */
+	app->player->weapons &= (1u << OE2_PLAYER_WEAPONS) - 1u;
+	if (app->player->ce.weapon >= OE2_PLAYER_WEAPONS) app->player->ce.weapon = 0;
 	return 1;
 }
 

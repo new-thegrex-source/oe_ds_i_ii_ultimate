@@ -11,12 +11,31 @@ struct HitInfo
 	float4 worldNormal;
 };
 
+// View-model passes use worldNormal.w on the way into a hit. They all share
+// the same instance mask; actual solid geometry supplies their depth limit.
+static const float ViewModelRay = 2;
+static const float UndercoatRay = 3;
+static const float CoatTransmissionRay = 4;
+static const float FurCardSurface = -7.875;
+static const float SkyPortalSurface = -10;
+
 // Attributes output by the raytracing when hitting a surface,
 // here the barycentric coordinates
 struct Attributes
 {
 	float2 bary;
 };
+
+struct ShadowHitInfo
+{
+	bool isHit;
+	float4 vertinfo;
+	uint vertexBase;
+	uint instance;
+	float2 baryUV;
+};
+
+struct SkyVisibilityHit { bool visible; };
 
 struct SecondHitInfo
 {
@@ -38,4 +57,5 @@ struct STriVertex
 struct SInstanceProperties
 {
 	int startVertex;
+	int forestPalette;
 };

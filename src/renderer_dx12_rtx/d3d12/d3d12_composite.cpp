@@ -246,12 +246,10 @@ void GL_CompositePass(
 
     // The DS ray shader already outputs tone-mapped color. The legacy gain
     // clips the torch-lit world again during both native and scaled composition.
-    const bool dsLighting = DXRT_IdTech4LightingActive() &&
-        (tr.dxr_refdef.rdflags & RDF_OEDS_RTX_LIGHTS);
     const CompositePostUniformBuffer_t settings = {
         ri.Cvar_Get("r_useFXAA", "0", CVAR_ARCHIVE)->integer,
         g_clHwOnlyFrame, ao, scaled, upscaled, inputWidth, inputHeight, frameGeneration,
-        viewX, viewY, viewWidth, viewHeight, dsLighting ? 1.0f : 3.5f
+        viewX, viewY, viewWidth, viewHeight, DXRT_SceneExposure()
     };
     memcpy(m_composite_uniform_buffer->cpu_mapped_address, &settings, sizeof(settings));
     const int width = compositePas->width;

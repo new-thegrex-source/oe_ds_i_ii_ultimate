@@ -460,7 +460,6 @@ void Canvas_loadMapEx(Canvas *canvas, int mapId, int force)
 	canvas->prevMapId = canvas->mapId;
 	canvas->mapId = mapId;
 	canvas->pendingDlcNotice = 0;
-	canvas->dlc01NextText = canvas->dlc01TextCount = canvas->dlc01ArrivalChecked = 0;
 	Sound_requestStopAll(app->sndSys);
 
 	if (force == 0 && app->game->loadType == 0 &&
@@ -490,7 +489,6 @@ int Canvas_doLoadMap(Canvas *canvas)
 	if (!Render_beginLoadMapData(app->render))
 		return 0;
 
-	Dlc01_PrepareWorld(app->render);
 	Game_spawnEntities(app->game);
 	canvas->hud->numMessages = 0;
 	String_setLength(&canvas->hud->forcedMsg, 0);
@@ -1146,7 +1144,6 @@ void Canvas_run(Canvas *canvas)
 			canvas->dialogDlcBanner = (text & 0xffff) + 1;
 			break;
 		}
-		if (Dlc01_PlayingFrame()) break;
 		/* fall through */
 	case ST_BENCHMARK:
 		Canvas_updatePlaying(canvas);

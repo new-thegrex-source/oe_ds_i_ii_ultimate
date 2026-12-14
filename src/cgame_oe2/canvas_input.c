@@ -499,9 +499,17 @@ static int useOrAttack(Canvas *canvas)
 	Entity *facing = player->facingEntity;
 	Entity *target = NULL, *web = NULL;
 	uint32_t flags;
-	int range, mask, weaponBits, i;
+	int range, mask, weaponBits, i, useX, useY;
 
 	canvas->automapFlag = 1;
+
+	if (facing && !player->isFamiliar && (facing->info & 0xffffu) > 0 &&
+	    (facing->info & 0xffffu) <= (unsigned)app->render->numSprites) {
+		Sprite *spr = entitySprite(facing);
+		if (((spr->info & 255) == 96 || (spr->info & 255) == 97) &&
+		    Entity_distSqFrom(facing, canvas->viewX, canvas->viewY) <= tileDistSq(0))
+			Render_kegUsed(spr);
+	}
 
 	/* a lever/trap decoration within reach */
 	if (player->isFamiliar == 0 && facing && facing->def->eType == ET_DECOR && facing->def->eSubType == 4) {
@@ -525,8 +533,9 @@ static int useOrAttack(Canvas *canvas)
 	flags = (uint32_t)Canvas_flagForFacingDir(canvas, 0xf000);
 	if (app->player->isFamiliar)
 		flags |= EV_FAMILIAR;
-	if (Game_executeTile(game, (canvas->destX + canvas->viewStepX) >> 6, (canvas->destY + canvas->viewStepY) >> 6,
-	                     (int)(flags | EV_LEAVE_TILE | EV_ENTER_TILE), 1)) {
+	useX = (canvas->destX + canvas->viewStepX) >> 6;
+	useY = (canvas->destY + canvas->viewStepY) >> 6;
+	if (Game_executeTile(game, useX, useY, (int)(flags | EV_LEAVE_TILE | EV_ENTER_TILE), 1)) {
 		if (game->threadWaiting)
 			return 0;
 		Game_touchTile(game, canvas->destX, canvas->destY, 0);
@@ -713,7 +722,7 @@ static int useOrAttack(Canvas *canvas)
 
 		Entity_calcPosition(target, pos);
 		weapon = app->player->ce.weapon;
-		wi = OE2_PLAYER_WEAPON(weapon);
+		wi = &canvas->combat->weapons[weapon];
 		/* melee-only weapons can't reach a target further than one tile */
 		if (wi->rangeMax == 1 && wi->rangeMin == 1 && weapon != 4 && tileDistSq(0) < distSq)
 			victim = &app->game->entities[0];

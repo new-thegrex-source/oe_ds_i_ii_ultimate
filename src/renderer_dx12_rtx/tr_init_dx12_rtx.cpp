@@ -143,13 +143,14 @@ static bool DXRT_CreateDeviceAndSwapChain(int width, int height) {
 		if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_device)))) break;
 	}
 	ri.Cvar_Get("r_useTAA", "0", CVAR_ARCHIVE);
+	ri.Cvar_Get("r_oeGrassDensity", "3", CVAR_ARCHIVE);
 	ri.Cvar_Get("r_dlssQuality", "0", CVAR_ARCHIVE);
 	const auto* frameGen = ri.Cvar_Get("r_useDLSSFrameGen", "0", CVAR_ARCHIVE);
 	const auto* dlss = ri.Cvar_Get("r_useDLSS", "0", CVAR_ARCHIVE);
 	ri.Cvar_Set("r_dlssFrameGenSupported", "0");
 	ri.Cvar_Set("r_dlssGeneratedFPS", "0");
 	if (frameGen->integer && dlss->integer)
-		StartFrameGeneration(adapter.Get(), s_factory);
+		StartFrameGeneration(adapter.Get(), s_factory, s_hwnd);
 	else if (CanTryFrameGeneration(adapter.Get()))
 		ri.Cvar_Set("r_dlssFrameGenSupported", "-1"); // Probe on first enable.
 	D3D12_COMMAND_QUEUE_DESC qd = {}; qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -198,6 +199,7 @@ static bool DXRT_CreateDeviceAndSwapChain(int width, int height) {
 	hr = m_device->CreateDescriptorHeap(&constH, IID_PPV_ARGS(&m_constHeap));
 	if (FAILED(hr)) { ri.Printf(PRINT_ALL, "DXRT: const heap 0x%08X\n", hr); return false; }
 	m_fenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+	if (!m_fenceEvent) return false;
 	hr = m_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_fence));
 	if (FAILED(hr)) { ri.Printf(PRINT_ALL, "DXRT: Fence 0x%08X\n", hr); return false; }
 	m_fenceValue = 0;
@@ -220,6 +222,24 @@ static bool DXRT_CreateDeviceAndSwapChain(int width, int height) {
 	return true;
 }
 
+static void DXRT_ProfileVideoMemory(const char* stage) {
+	ComPtr<IDXGIAdapter3> adapter;
+	DXGI_QUERY_VIDEO_MEMORY_INFO local{}, shared{};
+	if (!s_factory || FAILED(s_factory->EnumAdapterByLuid(m_device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) ||
+	    FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)) ||
+	    FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared))) return;
+	UINT64 images = 0, acceleration = 0;
+	unsigned count = 0;
+	for (const auto& t : textures) if (t.texture) {
+		images += UINT64(t.width) * t.height * 4;
+		++count;
+	}
+	for (const auto* mesh : dxrMeshList) if (mesh->buffers.pResult)
+		acceleration += mesh->buffers.pResult->GetDesc().Width;
+	ri.Printf(PRINT_ALL, "DXRT: VRAM %s: %llu MiB local / %llu MiB budget, %llu MiB shared, %u images (%llu MiB), BLAS %llu MiB\n",
+	          stage, local.CurrentUsage >> 20, local.Budget >> 20, shared.CurrentUsage >> 20, count, images >> 20, acceleration >> 20);
+}
+
 static void DXRT_FreeWorldModels() {
 	for (auto* mesh : dxrMeshList) delete mesh;
 	dxrMeshList.clear();
@@ -236,15 +256,20 @@ static void DXRT_FreeWorldModels() {
 	tr.numModels = 0;
 }
 
+static void DXRT_ReleaseWorldImages();
+
 extern "C" void DXRT_ReloadWorld(const char* name) {
 	/* Retire the previous world after the GPU has finished with its buffers.
 	 * The window, device, shader pipelines and UI registrations stay live. */
 	GL_WaitForPreviousFrame();
+	SetFrameGeneration(false);
 	GL_ClearLights();
 	ResetNvidiaHistory();
 	DXRT_FreeWorldModels();
+	DXRT_ReleaseWorldImages();
 	m_vertexBuffer.Reset();
 	GL_InitMegaTextures();
+	if (ri.Cvar_Get("r_dxrtProfile", "0", 0)->integer) DXRT_ProfileVideoMemory("world released");
 	re.LoadWorld(name);
 }
 
@@ -257,6 +282,10 @@ void GLimp_Shutdown(void) {
 	GL_ShutdownTemporalPass();
 	ShutdownNvidiaPasses();
 	GL_ShutdownMegaTextures();
+	spriteSkyReceivers.clear();
+	spriteSkyUpload.Reset();
+	if (renderer && spriteSkyTexture) tr_destroy_texture(renderer, spriteSkyTexture);
+	spriteSkyTexture = nullptr;
 	s_worldTextureAtlasInitialized = false;
 	DXRT_FreeWorldModels();
     if (renderer) { tr_destroy_renderer(renderer); renderer = nullptr; }
@@ -309,6 +338,7 @@ struct dxrtShaderMat_t {
 	bool relief = false;
 	bool pbr = false;
 	bool emissive = false;
+	bool tree = false;
 	bool  clamp;      /* clampMap = true, map = false (wrap) */
 };
 
@@ -319,6 +349,18 @@ static int    s_nextRawTextureId = 64;
 static float  s_uiColor[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 static bool   s_sceneRendered = false;
 static bool   s_raytracingInit = false;
+
+// CL_Hw reuses numeric texture IDs from one map to the next. The new
+// occupants may have no height or PBR map, so clear all variants together.
+// Keep shader handles stable, as well as the separate font and overlay slots.
+static void DXRT_ReleaseWorldImages() {
+	for (const auto& image : s_shaderImages) {
+		if (image.name.compare(0, 7, "*oetex/") != 0) continue;
+		auto& slot = textures[image.texId];
+		if (slot.texture) tr_destroy_texture(renderer, slot.texture);
+		slot = {};
+	}
+}
 
 struct dxrtPoly_t {
 	qhandle_t hShader;
@@ -351,8 +393,15 @@ struct SpritePlane {
 };
 static std::vector<SpritePolygon> ClipSpriteWalls(SpritePolygon sprite,const float* eye) {
     std::vector<SpritePolygon> pieces{sprite};
+    float x0=eye[0], x1=x0, y0=eye[1], y1=y0;
+    for (const auto& v : sprite) {
+        x0=(std::min)(x0,v.xyz[0]); x1=(std::max)(x1,v.xyz[0]);
+        y0=(std::min)(y0,v.xyz[1]); y1=(std::max)(y1,v.xyz[1]);
+    }
     for (const auto& w:DXRT_Oe2Walls()) {
         if (pieces.empty()) break;
+        if ((w.x<x0 && w.x+w.dx<x0) || (w.x>x1 && w.x+w.dx>x1) ||
+            (w.y<y0 && w.y+w.dy<y0) || (w.y>y1 && w.y+w.dy>y1)) continue;
         const float length = std::hypot(w.dx, w.dy);
         const auto wallDistance = [&](const float *point) {
             return (w.dy*(point[0]-w.x) - w.dx*(point[1]-w.y)) / length;
@@ -440,6 +489,51 @@ static bool SpriteLightBlocked(const vec3_t point, const vec3_t light)
     return false;
 }
 
+// Map the original sprite UVs (including mirrored frames) into its visibility
+// grid. Clipping and sorting can split a quad into several raster draw items.
+struct SpriteSkyUV {
+	int slot = -1;
+	float s0, t0, us, ut, vs, vt;
+	void Map(float s, float t, float* uv) const {
+		const float u = std::clamp(us * (s - s0) + ut * (t - t0), 0.f, 1.f);
+		const float v = std::clamp(vs * (s - s0) + vt * (t - t0), 0.f, 1.f);
+		uv[0] = ((slot % spriteSkyAcross) * spriteSkyGrid + 0.5f + u * (spriteSkyGrid - 1)) / spriteSkyAtlasSize;
+		uv[1] = ((slot / spriteSkyAcross) * spriteSkyGrid + 0.5f + v * (spriteSkyGrid - 1)) / spriteSkyAtlasSize;
+	}
+};
+
+static void RegisterSpriteSky(SpriteSkyUV& uv, const polyVert_t* q, int count,
+	const vec3_t eye, const DxrtSkyLight& light) {
+	uv.slot = -2;
+	const auto& last = q[count - 1];
+	const float ds1 = q[1].st[0] - q[0].st[0], dt1 = q[1].st[1] - q[0].st[1];
+	const float ds2 = last.st[0] - q[0].st[0], dt2 = last.st[1] - q[0].st[1];
+	const float det = ds1 * dt2 - dt1 * ds2;
+	if (std::fabs(det) < 1e-8f || spriteSkyReceivers.size() >= maxSpriteSkies) return;
+	uv.s0 = q[0].st[0]; uv.t0 = q[0].st[1];
+	uv.us = dt2 / det; uv.ut = -ds2 / det; uv.vs = -dt1 / det; uv.vt = ds1 / det;
+	vec3_t a, b, normal, view;
+	VectorSubtract(q[1].xyz, q[0].xyz, a);
+	VectorSubtract(last.xyz, q[0].xyz, b);
+	CrossProduct(a, b, normal);
+	if (VectorNormalize(normal) == 0) return;
+	VectorSubtract(eye, q[0].xyz, view);
+	if (DotProduct(normal, view) < 0) VectorNegate(normal, normal);
+	uv.slot = (int)spriteSkyReceivers.size();
+	auto& receiver = spriteSkyReceivers.emplace_back();
+	VectorMA(q[0].xyz, 0.015f, normal, receiver.corners[0]);
+	VectorMA(q[1].xyz, 0.015f, normal, receiver.corners[1]);
+	VectorMA(last.xyz, 0.015f, normal, receiver.corners[3]);
+	if (count == 4) VectorMA(q[2].xyz, 0.015f, normal, receiver.corners[2]);
+	else VectorAdd(receiver.corners[1], b, receiver.corners[2]);
+	const float facing = 0.24f + 0.76f * std::fmax(0.f, DotProduct(normal, light.direction));
+	for (int c = 0; c < 3; ++c) {
+		int tint = 0;
+		for (int i = 0; i < count; ++i) tint += q[i].modulate[c];
+		receiver.energy[c] = light.irradiance[c] * light.strength * facing * (tint / (255.f * count));
+	}
+}
+
 static void DXRT_DrawScenePolys(const refdef_t* fd)
 {
 	if (!fd || s_scenePolys.empty()) return;
@@ -457,7 +551,7 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
 	const float NEAR_Z = 0.5f;
 
 	struct VV { float tx, ty, tz, s, t, r, g, b, opacity; };
-	struct DrawItem { float depth; tr_texture* tex; float alphaTest; bool clamp, additive, relief, pbr, emissive; float lightUV[2], viewUV[2]; std::vector<float> tris; };
+	struct DrawItem { float depth; tr_texture* tex; float alphaTest; bool clamp, additive, relief, pbr, emissive; int zone; float lightUV[2], viewUV[2]; std::vector<DxrtProjectedVertex> tris; };
 	std::vector<DrawItem> items;
 	{ size_t est=0; for(size_t pi=0;pi<s_scenePolys.size();pi++) est+=s_scenePolys[pi].numPolys; items.reserve(est); }
 
@@ -491,6 +585,7 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
     const float spriteAmbient = (oe2Lighting || dsLighting) && ri.Cvar_Get("r_oeDarkMode","0",CVAR_ARCHIVE)->integer
         ? 0.004f : 0.10f;
     std::vector<const dxrtSceneLight_t*> nearbyLights;
+    const DxrtSkyLight skyLight = DXRT_WorldSkyLight();
     for (size_t pi = 0; pi < s_scenePolys.size(); pi++) {
         const dxrtPoly_t& source = s_scenePolys[pi];
         dxrtPoly_t clipped;
@@ -500,6 +595,17 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
             clipped.hShader=source.hShader; clipped.numVerts=3;
             for (size_t j=0;j+source.numVerts<=source.verts.size();j+=source.numVerts) {
                 auto start=source.verts.begin()+j;
+                unsigned outside=31;
+                for (int k=0;k<source.numVerts && outside;++k) {
+                    vec3_t local;
+                    VectorSubtract(start[k].xyz,fd->vieworg,local);
+                    const float z=DotProduct(local,fd->viewaxis[0]);
+                    const float x=DotProduct(local,fd->viewaxis[1]);
+                    const float y=DotProduct(local,fd->viewaxis[2]);
+                    outside &= (z<NEAR_Z) | ((x < -z*tanX)<<1) | ((x > z*tanX)<<2) |
+                               ((y < -z*tanY)<<3) | ((y > z*tanY)<<4);
+                }
+                if (outside) continue;
                 for (const auto& piece:ClipSpriteWalls(SpritePolygon(start,start+source.numVerts),fd->vieworg))
                     for (size_t k=1;k+1<piece.size();++k) {
                         clipped.verts.insert(clipped.verts.end(),{piece[0],piece[k],piece[k+1]});
@@ -519,6 +625,11 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
         const bool hasMaterial = matIndex >= 0 && matIndex < (int)s_shaderMats.size();
         const bool additive = hasMaterial && s_shaderMats[matIndex].blend == 3;
         const bool litSprite = oe2Lighting && hasMaterial && s_shaderMats[matIndex].blend == 0 && batchAlphaTest > 0;
+        std::vector<SpriteSkyUV> skyUVs;
+        if (skyLight.strength > 0 && hasMaterial && s_shaderMats[matIndex].blend == 0 &&
+            batchAlphaTest > 0 && !s_shaderMats[matIndex].emissive &&
+            (source.numVerts == 3 || source.numVerts == 4))
+            skyUVs.resize(source.verts.size() / source.numVerts);
         vec3_t normal = {};
         nearbyLights.clear();
         if (litSprite && source.verts.size() >= 3) {
@@ -628,6 +739,10 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
             // different buffer and can point beyond the original quad.
             const size_t originalBase = clipWalls ? triangleOrigins[polyIdx] : size_t(base);
             const polyVert_t *q = source.verts.data() + originalBase;
+            di.zone = hasMaterial && s_shaderMats[matIndex].tree && source.numVerts == 4 ?
+                DXRT_DarkForest().Palette((q[0].xyz[0]+q[2].xyz[0])*.5f, (q[0].xyz[1]+q[2].xyz[1])*.5f) : 0;
+            SpriteSkyUV* skyUV = skyUVs.empty() ? nullptr : &skyUVs[originalBase / source.numVerts];
+            if (skyUV && skyUV->slot == -1) RegisterSpriteSky(*skyUV, q, source.numVerts, fd->vieworg, skyLight);
             di.lightUV[0] = di.lightUV[1] = di.viewUV[0] = di.viewUV[1] = 0;
             if ((di.relief || di.pbr) && source.numVerts == 4) {
                 // Evaluate incident light in the uncut quad's texture axes.
@@ -682,20 +797,20 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
 				}
 				di.depth = depth / source.numVerts;
 			}
-			di.tris.reserve((n1 - 2) * 27);
+			di.tris.reserve((n1 - 2) * 3);
 			for (int i = 1; i + 1 < n1; i++) {
 				int idx[3] = { 0, i, i+1 };
-				bool bad = false; float tbuf[27];
+				bool bad = false; DxrtProjectedVertex triangle[3];
 				for (int k = 0; k < 3; k++) {
 					const VV& v = buf1[idx[k]];
 					float invTx = (v.tx > 1e-4f) ? 1.0f / v.tx : 0.0f;
 					float sx = xcenter - v.ty * xscale * invTx;
 					float sy = ycenter - v.tz * yscale * invTx;
 					if (sx < -lim || sx > lim || sy < -lim || sy > lim) { bad = true; break; }
-					/* [x,y,w,s,t,r,g,b] - w=view depth for perspective-correct interpolation */
-					tbuf[k*9+0]=sx; tbuf[k*9+1]=sy; tbuf[k*9+2]=v.tx; tbuf[k*9+3]=v.s; tbuf[k*9+4]=v.t; tbuf[k*9+5]=v.r; tbuf[k*9+6]=v.g; tbuf[k*9+7]=v.b; tbuf[k*9+8]=v.opacity;
+					triangle[k] = {sx, sy, v.tx, v.s, v.t, v.r, v.g, v.b, v.opacity};
+					if (skyUV && skyUV->slot >= 0) skyUV->Map(v.s, v.t, triangle[k].skyUV);
 				}
-				if (!bad) di.tris.insert(di.tris.end(), tbuf, tbuf+27);
+				if (!bad) di.tris.insert(di.tris.end(), triangle, triangle + 3);
 				else guardBad++;
 			}
 			if (!di.tris.empty()) { items.push_back(std::move(di)); emittedSub++; batchEmitted++; }
@@ -721,7 +836,7 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
 	merged.reserve(items.size());
 	for (size_t i = 0; i < items.size(); i++) {
 		if (items[i].tris.empty()) continue;
-		if (!merged.empty() && merged.back().viewUV[0] == items[i].viewUV[0] && merged.back().viewUV[1] == items[i].viewUV[1] && merged.back().lightUV[0] == items[i].lightUV[0] && merged.back().lightUV[1] == items[i].lightUV[1] && merged.back().tex == items[i].tex && fabsf(merged.back().alphaTest - items[i].alphaTest) < 0.01f && merged.back().clamp == items[i].clamp && merged.back().additive == items[i].additive && merged.back().emissive == items[i].emissive) {
+		if (!merged.empty() && merged.back().viewUV[0] == items[i].viewUV[0] && merged.back().viewUV[1] == items[i].viewUV[1] && merged.back().lightUV[0] == items[i].lightUV[0] && merged.back().lightUV[1] == items[i].lightUV[1] && merged.back().tex == items[i].tex && fabsf(merged.back().alphaTest - items[i].alphaTest) < 0.01f && merged.back().clamp == items[i].clamp && merged.back().additive == items[i].additive && merged.back().emissive == items[i].emissive && merged.back().zone == items[i].zone) {
 			merged.back().tris.insert(merged.back().tris.end(), items[i].tris.begin(), items[i].tris.end());
 		} else {
 			merged.push_back(std::move(items[i]));
@@ -731,10 +846,10 @@ static void DXRT_DrawScenePolys(const refdef_t* fd)
 	for (size_t i = 0; i < merged.size(); i++) {
 		const auto& batch = merged[i];
 		if (batch.tris.empty()) continue;
-		GL_AddUITriangles((int)(batch.tris.size()/9), batch.tris.data(), batch.tex, batch.alphaTest,
+		GL_AddUITriangles((int)batch.tris.size(), batch.tris.data(), batch.tex, batch.alphaTest,
 			batch.clamp, batch.additive, (batch.relief || batch.pbr) ? batch.lightUV : nullptr,
-			batch.viewUV, spriteDepth, batch.pbr, batch.emissive);
-		addedTris += (int)(batch.tris.size()/27);
+			batch.viewUV, spriteDepth, batch.pbr, batch.emissive, batch.zone);
+		addedTris += (int)(batch.tris.size()/3);
 		addedCalls++;
 	}
 	static int _dd=0; if(++_dd<=6) {
@@ -1064,7 +1179,7 @@ void DXRT_RegisterWorldTexture(const char* logicalName, const char* imageName,
 }
 
 bool DXRT_RegisterWorldMaterialMaps(const char* logicalName, const char* const paths[4], float tile[4],
-	const refDsTexture_t* dsTexture)
+	const refDsTexture_t* dsTexture, bool resampleChannels)
 {
 	struct Channel {
 		std::vector<byte> encoded;
@@ -1095,6 +1210,7 @@ bool DXRT_RegisterWorldMaterialMaps(const char* logicalName, const char* const p
 			channel.decoded.reset(DXRT_LoadImageWIC(channel.encoded.data(), (int)channel.encoded.size(),
 				&channel.width, &channel.height, true));
 	});
+	int width = 0, height = 0;
 	for (unsigned i = 0; i < 4; ++i) {
 		auto& channel = channels[i];
 		if (!channel.decoded) {
@@ -1106,18 +1222,38 @@ bool DXRT_RegisterWorldMaterialMaps(const char* logicalName, const char* const p
 			ri.Free(pixels);
 			if (!channel.decoded) return false;
 		}
-		if (channel.width != channels[0].width || channel.height != channels[0].height) return false;
+		if (!resampleChannels && (channel.width != channels[0].width || channel.height != channels[0].height))
+			return false;
+		width = (std::max)(width, channel.width);
+		height = (std::max)(height, channel.height);
 	}
-	const int width = channels[0].width, height = channels[0].height;
+	// In an MD3 material a constant metallic or AO mask often has a much smaller
+	// image than the coat's roughness. All four channels cover the same UV domain.
+	std::vector<int> sourceX[4];
+	for (unsigned i = 0; i < 4; ++i) {
+		if (channels[i].width == width) continue;
+		sourceX[i].resize(width);
+		for (int x = 0; x < width; ++x)
+			sourceX[i][x] = int((2ull*x+1) * channels[i].width / (2ull*width));
+	}
 	std::vector<byte> packed(size_t(width) * height * 4);
 	// Linear channels in RGBA order: roughness, metallic, specular, AO.
 	const unsigned rowsPerJob = 32;
 	DXRT_ParallelFor((height + rowsPerJob - 1) / rowsPerJob, [&](unsigned job) {
-		const size_t first = size_t(job * rowsPerJob) * width;
-		const size_t end = size_t((std::min)((job + 1) * rowsPerJob, unsigned(height))) * width;
-		for (size_t p = first * 4; p < end * 4; p += 4)
-			for (unsigned i = 0; i < 4; ++i)
-				packed[p + i] = channels[i].decoded.get()[p];
+		const unsigned end = (std::min)((job + 1) * rowsPerJob, unsigned(height));
+		for (unsigned y = job * rowsPerJob; y < end; ++y) {
+			byte* row = packed.data() + size_t(y) * width * 4;
+			for (unsigned i = 0; i < 4; ++i) {
+				const auto& channel = channels[i];
+				const size_t sy = (2ull*y+1) * channel.height / (2ull*height);
+				const byte* src = channel.decoded.get() + sy * channel.width * 4;
+				if (sourceX[i].empty()) {
+					for (int x = 0; x < width; ++x) row[x*4+i] = src[x*4];
+				} else {
+					for (int x = 0; x < width; ++x) row[x*4+i] = src[sourceX[i][x]*4];
+				}
+			}
+		}
 	});
 	if (dsTexture)
 		DXRT_RegisterDsWorldImage(logicalName, packed.data(), width, height, *dsTexture, false, 1024);
@@ -1148,7 +1284,6 @@ static void DXRT_UploadShaderImageEx(const char* name, const byte* rgba, int wid
 {
 	(void)flags;
 	if (!renderer || !name || !name[0] || !rgba || width <= 0 || height <= 0) return;
-	if (s_nextRawTextureId > DXRT_TEXTURE_ID_MAX) return;
 
 	int idx = DXRT_FindShaderImage(name);
 	if (idx >= 0) {
@@ -1157,6 +1292,7 @@ static void DXRT_UploadShaderImageEx(const char* name, const byte* rgba, int wid
 		s_shaderImages[idx].height = height;
 		return;
 	}
+	if (s_nextRawTextureId > DXRT_TEXTURE_ID_MAX) return;
 	dxrtImage_t img;
 	img.name = name; img.texId = s_nextRawTextureId++; img.width = width; img.height = height;
 	s_shaderImages.push_back(img);
@@ -1213,6 +1349,7 @@ static qhandle_t DXRT_RegisterShaderText(const char* name, const char* text)
 			}
 		}
 		dxrtShaderMat_t mat;
+		mat.tree = strstr(name, "/tree/") != nullptr;
 		mat.relief = imgIdx >= 0 && strstr(name, "/relief/") != nullptr &&
             s_shaderImages[imgIdx].name.find("/relief") != std::string::npos;
 		mat.pbr = imgIdx >= 0 && strstr(name, "/pbr/") != nullptr &&
@@ -1377,13 +1514,7 @@ static void DXRT_EnsureRaytracingInit(void)
 	m_commandList->Close();
 	ID3D12CommandList* cl[] = { m_commandList.Get() };
 	m_commandQueue->ExecuteCommandLists(1, cl);
-	const UINT64 fv = m_fenceValue;
-	m_commandQueue->Signal(m_fence.Get(), fv);
-	m_fenceValue++;
-	if (m_fence->GetCompletedValue() < fv) {
-		m_fence->SetEventOnCompletion(fv, m_fenceEvent);
-		WaitForSingleObject(m_fenceEvent, INFINITE);
-	}
+	GL_WaitForPreviousFrame();
 	s_raytracingInit = true;
 }
 
@@ -1600,17 +1731,22 @@ refexport_t* GetRefAPI(int apiVersion, refimport_t* rimp) {
 			sky_map_h = (float)fd->height / (float)(glConfig.vidHeight > 0 ? glConfig.vidHeight : fd->height);
 		}
 		int bx = 0, by = 0, bw = glConfig.vidWidth, bh = glConfig.vidHeight;
-		GL_BeginRendering(&bx, &by, &bw, &bh);
-		bool clHwOnly = (fd->rdflags & RDF_NOWORLDMODEL) && tr.dxr_refdef.num_entities == 0 && !s_scenePolys.empty();
-		g_clHwOnlyFrame = clHwOnly;
-		if (!clHwOnly) {
-			if (r_invalidateDXRData) {
-				extern void GL_FinishDXRLoading();
-				GL_FinishDXRLoading();
-				r_invalidateDXRData = 0;
-			}
-			/* GL_Render does TLAS+camera+SBT setup and DispatchRays on the open command list */
-			GL_Render(fd->vieworg[0], fd->vieworg[1], fd->vieworg[2], (vec_t (*)[3])fd->viewaxis);
+        const bool clHwOnly = (fd->rdflags & RDF_NOWORLDMODEL) && tr.dxr_refdef.num_entities == 0 && !s_scenePolys.empty();
+        g_clHwOnlyFrame = clHwOnly;
+        spriteSkyReceivers.clear();
+        // CPU-only projection overlaps the previous dispatch. Resolve new world
+        // resources after the fence on the first frame of a map.
+        const bool projectEarly = !clHwOnly && !r_invalidateDXRData;
+        if (projectEarly) DXRT_DrawScenePolys(fd);
+        GL_BeginRendering(&bx, &by, &bw, &bh);
+        if (!clHwOnly) {
+            if (r_invalidateDXRData) {
+                extern void GL_FinishDXRLoading();
+                GL_FinishDXRLoading();
+                r_invalidateDXRData = 0;
+            }
+            if (!projectEarly) DXRT_DrawScenePolys(fd);
+            GL_Render(fd->vieworg[0], fd->vieworg[1], fd->vieworg[2], (vec_t (*)[3])fd->viewaxis);
 		} else {
 			/* CL_Hw/OE path: geometry is rasterized as UI polys below. Skip ray dispatch
 			 * but satisfy albedo/light state transitions expected by GL_EndRendering. */
@@ -1632,7 +1768,7 @@ refexport_t* GetRefAPI(int apiVersion, refimport_t* rimp) {
 		}
 		/* CL_Hw/OE mode: polys added via AddPolyToScene (no Q3 world model in DXR).
 		 * Rasterize projected to screen and draw as UI-layer geometry (before overlay). */
-		if (!s_scenePolys.empty()) {
+		if (clHwOnly) {
 			DXRT_DrawScenePolys(fd);
 		}
 		/* the frame is finished (UI + composite + present) in re.EndFrame */
@@ -1715,7 +1851,30 @@ refexport_t* GetRefAPI(int apiVersion, refimport_t* rimp) {
 	re.SetClipRegion = [](const float*) {};
 	re.TakeVideoFrame = [](int, int, byte*, byte*, qboolean) {};
 	re.MarkFragments = [](int, const vec3_t*, const vec3_t, int, vec3_t, int, markFragment_t*) -> int { return 0; };
-	re.LerpTag = [](orientation_t*, qhandle_t, int, int, float, const char*) -> int { return 0; };
+	re.LerpTag = [](orientation_t* out, qhandle_t handle, int start, int end, float frac, const char* name) -> int {
+		if (!out || !name || handle <= 0 || handle >= tr.numModels) return 0;
+		const model_t* model = tr.models[handle];
+		const md3Header_t* md3 = model && model->type == MOD_MESH ? model->md3[0] : nullptr;
+		if (!md3 || md3->numFrames <= 0 || md3->numTags <= 0 || md3->ofsTags < 0 ||
+		    md3->ofsTags > model->dataSize || size_t(md3->numFrames) * md3->numTags >
+		    size_t(model->dataSize - md3->ofsTags) / sizeof(md3Tag_t)) return 0;
+		const auto* tags = reinterpret_cast<const md3Tag_t*>(reinterpret_cast<const byte*>(md3) + md3->ofsTags);
+		start = (std::clamp)(start, 0, md3->numFrames-1);
+		end = (std::clamp)(end, 0, md3->numFrames-1);
+		for (int i=0; i<md3->numTags; ++i) {
+			const auto& a = tags[start*md3->numTags+i];
+			const auto& b = tags[end*md3->numTags+i];
+			if (strncmp(a.name, name, sizeof(a.name)) || strncmp(b.name, name, sizeof(b.name))) continue;
+			for (int j=0; j<3; ++j) {
+				out->origin[j] = a.origin[j] + frac*(b.origin[j]-a.origin[j]);
+				for (int k=0; k<3; ++k)
+					out->axis[j][k] = a.axis[j][k] + frac*(b.axis[j][k]-a.axis[j][k]);
+				VectorNormalize(out->axis[j]);
+			}
+			return 1;
+		}
+		return 0;
+	};
 	re.ModelBounds = [](qhandle_t handle, vec3_t mins, vec3_t maxs) {
 		VectorClear(mins);
 		VectorClear(maxs);

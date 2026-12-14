@@ -402,7 +402,7 @@ void GL_ClearLightPass(tr_texture* lightPass, ID3D12GraphicsCommandList4* cmdLis
 void GL_InitUI(void);
 void GL_RenderUI(ID3D12GraphicsCommandList4* cmdList, ID3D12CommandAllocator* commandAllocator);
 void GL_UpdateUI(void);
-void GL_BuildLightList(float x, float y, float z);
+int GL_BuildLightList(float x, float y, float z);
 void GL_ClearLights(void);
 void GL_RegisterWorldLight(refEntity_t* ent, float x, float y, float z, float radius,
 	int lightStyle, float r, float g, float b, lightDistanceType_t attenuation);
@@ -416,7 +416,7 @@ void GL_FindMegaTile(const char* name, float& x, float& y, float& width, float& 
 void DXRT_RegisterWorldTexture(const char* logicalName, const char* imageName,
 	const refDsTexture_t* dsTexture = nullptr, bool tangentNormal = false);
 bool DXRT_RegisterWorldMaterialMaps(const char* logicalName, const char* const paths[4], float tile[4],
-	const refDsTexture_t* dsTexture = nullptr);
+	const refDsTexture_t* dsTexture = nullptr, bool resampleChannels = false);
 void GL_Upload32(int textureId, unsigned* data, int width, int height, int mipmap, int alpha);
 void GL_DispatchRays(const vec3_t vieworg);
 

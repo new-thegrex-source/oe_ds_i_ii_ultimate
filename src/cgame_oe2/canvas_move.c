@@ -87,8 +87,6 @@ void Canvas_finishMovement_77f4(Canvas *canvas, int x, int y)
 	}
 
 	player = app->player;
-	if (Dlc01_BlocksStep(x >> 6, y >> 6))
-		return;
 	mask = player->noclip ? 0 : TRACE_MOVE_MASK;
 	if (player->isFamiliar)
 		mask |= 0x40;

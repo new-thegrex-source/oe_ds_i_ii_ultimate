@@ -109,7 +109,7 @@ static void moveAxis(Canvas *cv, int *pos, int d, int yAxis)
 int FreeMove_update(Canvas *cv, int canMove)
 {
 	oeFreeMove_t in;
-	int card, ang, s, c;
+	int card, ang, s, c, eyeOffset;
 
 	mode = trap_FreeMove(&in);
     if(mode==OE_MOVE_TIMER) {
@@ -125,9 +125,12 @@ int FreeMove_update(Canvas *cv, int canMove)
 
 	if (mode == OE_MOVE_TURNS || cv->cameraMode || Game_isCinematicActive(cv->game) || cv->pushSteps > 0 ||
 	    cv->viewX != cv->destX || cv->viewY != cv->destY || cv->viewAngle != cv->destAngle) {
+		trap_FreePose(0, 1);
 		synced = 0;
 		return 0;
 	}
+	eyeOffset = trap_FreePose(canMove && cv->state == CS_PLAYING && !cv->player->effects[0].turns,
+	                          !synced || cv->destX != lastDestX || cv->destY != lastDestY);
 	if (!synced || cv->destX != lastDestX || cv->destY != lastDestY) {
 		/* a new place (start, teleport, a step of the game's own) */
 		fx = cv->destX << 8;
@@ -178,6 +181,9 @@ int FreeMove_update(Canvas *cv, int canMove)
 	cv->viewZ += cv->viewZ < cv->destZ ? 1 : cv->viewZ > cv->destZ ? -1 : 0;
 	cv->player->ce.x = cv->viewX;
 	cv->player->ce.y = cv->viewY;
+	/* Only offset the rendered eye: grid steps, triggers and saves use the original height. */
+	cv->viewZ += eyeOffset;
 	Canvas_renderView(cv, fx >> 8, fy >> 8, ang);
+	cv->viewZ -= eyeOffset;
 	return 1;
 }

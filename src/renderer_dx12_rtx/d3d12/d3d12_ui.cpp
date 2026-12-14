@@ -42,6 +42,7 @@ struct uiVertex_t
 	vec3_t st; /* (s/w, t/w, 1/w) - perspective-correct when w varies */
 	vec4_t color; /* rgb = modulate, a = alphaTest threshold */
     vec3_t reliefView; /* xy = parallax shift or PBR view direction, z = depth test plus material mode */
+    vec2_t skyUV;
 };
 
 uiVertex_t* uiVertexPool;
@@ -101,7 +102,7 @@ void						GL_InitUI()
 	tr_create_sampler( renderer, &m_sampler );
 
 	// Create our descriptor set.
-	tr_descriptor descriptors[4];
+	tr_descriptor descriptors[5];
     extern tr_texture* modelDepthTexture;
 	memset( descriptors, 0, sizeof( descriptors ) );
 	descriptors[0].type			 = tr_descriptor_type_uniform_buffer_cbv;
@@ -120,14 +121,19 @@ void						GL_InitUI()
     descriptors[3].count = 1;
     descriptors[3].binding = 3;
     descriptors[3].shader_stages = tr_shader_stage_frag;
+    descriptors[4].type = tr_descriptor_type_texture_srv;
+    descriptors[4].count = 1;
+    descriptors[4].binding = 4;
+    descriptors[4].shader_stages = tr_shader_stage_frag;
 
 	for( int i = 0; i < MAX_UI_PASSES; i++ )
 	{
-		tr_create_descriptor_set(renderer,4,&descriptors[0],&simple_ui_desc_set[i]);
+		tr_create_descriptor_set(renderer,5,&descriptors[0],&simple_ui_desc_set[i]);
         simple_ui_desc_set[i]->descriptors[3].textures[0] = modelDepthTexture;
+        simple_ui_desc_set[i]->descriptors[4].textures[0] = spriteSkyTexture;
 
 		tr_vertex_layout vertex_layout		   = {};
-		vertex_layout.attrib_count = 4;
+		vertex_layout.attrib_count = 5;
 		vertex_layout.attribs[0].semantic	   = tr_semantic_position;
 		vertex_layout.attribs[0].format		   = tr_format_r32g32b32a32_float;
 		vertex_layout.attribs[0].binding	   = 0;
@@ -148,6 +154,11 @@ void						GL_InitUI()
         vertex_layout.attribs[3].binding = 0;
         vertex_layout.attribs[3].location = 3;
         vertex_layout.attribs[3].offset = offsetof(uiVertex_t, reliefView);
+        vertex_layout.attribs[4].semantic = tr_semantic_texcoord2;
+        vertex_layout.attribs[4].format = tr_format_r32g32_float;
+        vertex_layout.attribs[4].binding = 0;
+        vertex_layout.attribs[4].location = 4;
+        vertex_layout.attribs[4].offset = offsetof(uiVertex_t, skyUV);
         tr_pipeline_settings pipeline_settings = { tr_primitive_topo_tri_list };
 		pipeline_settings.alphaBlend		   = true;
 		tr_create_pipeline( renderer, simple_ui_shader, &vertex_layout, simple_ui_desc_set[i], uiRenderTarget, &pipeline_settings, &simple_ui_pipeline[i] );
@@ -159,7 +170,10 @@ void						GL_InitUI()
 
 	tr_create_vertex_buffer( renderer, r_uiVertexBufferSize * sizeof( uiVertex_t ), true, sizeof( uiVertex_t ), &simple_ui_vertex_buffer );
 
-	uiVertexPool = ( uiVertex_t* )simple_ui_vertex_buffer->cpu_mapped_address;
+	// Project sprites while the GPU still reads the previous frame. Only
+    // publish vertices to the mapped upload buffer after the frame fence.
+    static uiVertex_t staging[r_uiVertexBufferSize];
+    uiVertexPool = staging;
 
 	tr_create_uniform_buffer( renderer, 16 * sizeof( float ), true, &ui_uniform_buffer );
 
@@ -241,6 +255,7 @@ void GL_RenderUISurface( int numIndexes, drawVert_t* verts, int* indexes, const 
 		uiVertexPool[currentUIVertex + i].color[2] = color[2];
 		uiVertexPool[currentUIVertex + i].color[3] = 0.0f;
         VectorClear(uiVertexPool[currentUIVertex + i].reliefView);
+        uiVertexPool[currentUIVertex + i].skyUV[0] = uiVertexPool[currentUIVertex + i].skyUV[1] = 0;
 	}
 	int texNum	 = stage->bundle[0].image[0]->texnum;
 	pass.texture = textures[texNum].texture;
@@ -281,10 +296,10 @@ GL_UpdateUI
 */
 void GL_UpdateUI()
 {
-	for( int i = 0; i < uiRenderPasses.size(); i++ )
-	{
-		tr_update_descriptor_set( renderer, uiRenderPasses[i].descriptorset );
-	}
+    if (currentUIVertex)
+        memcpy(simple_ui_vertex_buffer->cpu_mapped_address, uiVertexPool, currentUIVertex * sizeof(uiVertex_t));
+    for (int i = 0; i < numUsedRenderPasses; ++i)
+        tr_update_descriptor_set(renderer, simple_ui_desc_set[i]);
 }
 
 /*
@@ -383,6 +398,7 @@ void GL_AddUITexturedQuad( float x, float y, float w, float h,
 		int			k = order[i];
 		uiVertex_t* v = &uiVertexPool[currentUIVertex + i];
 		VectorClear(v->reliefView);
+		v->skyUV[0] = v->skyUV[1] = 0;
 		v->xyz[0]	  = xs[k];
 		v->xyz[1]	  = ys[k];
 		v->xyz[2]	  = 0;
@@ -423,11 +439,9 @@ void GL_AddUITexturedQuad( float x, float y, float w, float h,
 
 /* Append N screen-space triangles (3*N verts) to the UI pass. Used to rasterize
  * CL_Hw/OE AddPolyToScene polys in DXR when a full 3D pipeline is unavailable. */
-void GL_AddUITriangles( int numVerts, const float* xywstcolor, tr_texture* texture, float alphaTest, bool clamp, bool additive, const float *lightUV, const float *viewUV, bool testModelDepth, bool pbr, bool emissive )
+void GL_AddUITriangles(int numVerts, const DxrtProjectedVertex* vertices, tr_texture* texture, float alphaTest, bool clamp, bool additive, const float* lightUV, const float* viewUV, bool testModelDepth, bool pbr, bool emissive, int zone)
 {
 	(void)clamp; /* global sampler is WRAP (tinydx default); clampMap refinement TODO */
-	/* xywstcolor: per vert [x,y,w,s,t,r,g,b] (8 floats). w=view depth for
-	 * perspective-correct interpolation (3D polys), or 1 for screen-space. */
 	if( renderer == NULL || texture == NULL || uiVertexPool == NULL || numVerts < 3 ) return;
 	int useVerts = ( numVerts / 3 ) * 3;
 	if( currentUIVertex + useVerts > r_uiVertexBufferSize ) return;
@@ -450,18 +464,19 @@ void GL_AddUITriangles( int numVerts, const float* xywstcolor, tr_texture* textu
 
     for( int i = 0; i < useVerts; i++ )
 	{
-		const float* s = xywstcolor + i * 9;
+		const auto& s = vertices[i];
 		uiVertex_t* v = &uiVertexPool[currentUIVertex + i];
-		float tx = s[2] > 1e-4f ? s[2] : 1.0f;
+		float tx = s.depth > 1e-4f ? s.depth : 1.0f;
 		float invw = 1.0f / tx;
-		v->xyz[0] = s[0]; v->xyz[1] = s[1]; v->xyz[2] = 0; v->xyz[3] = 1.0f;
-		v->st[0]  = s[3] * invw; v->st[1] = s[4] * invw; v->st[2] = lightUV ? -invw : invw;
+		v->xyz[0] = s.x; v->xyz[1] = s.y; v->xyz[2] = 0; v->xyz[3] = 1.0f;
+		v->st[0] = s.s * invw; v->st[1] = s.t * invw; v->st[2] = lightUV ? -invw : invw;
+		v->skyUV[0] = s.skyUV[0] * invw; v->skyUV[1] = s.skyUV[1] * invw;
         v->reliefView[0] = viewUV[0];
         v->reliefView[1] = viewUV[1];
-        v->reliefView[2] = (testModelDepth ? 1.f : 0.f) + (pbr ? 2.f : 0.f) + (emissive ? 4.f : 0.f);
+        v->reliefView[2] = (testModelDepth ? 1.f : 0.f) + (pbr ? 2.f : 0.f) + (emissive ? 4.f : 0.f) + 8.f * zone;
         if (lightUV) { v->xyz[2] = lightUV[0]; v->xyz[3] = lightUV[1]; }
-		v->color[0] = s[5]; v->color[1] = s[6]; v->color[2] = s[7];
-		v->color[3] = alphaTest > 0 ? alphaTest : -1.0f - s[8];
+		v->color[0] = s.r; v->color[1] = s.g; v->color[2] = s.b;
+		v->color[3] = alphaTest > 0 ? alphaTest : -1.0f - s.opacity;
 	}
 
 	if (pass.descriptorset) {
@@ -516,7 +531,7 @@ struct DXRT_RawUpload {
 	std::vector<byte> pixels;
 	ComPtr<ID3D12Resource> staging;
 	UINT64 capacity = 0;
-	bool pending = false;
+	UINT firstRow = 0, endRow = 0; // Pending half-open row interval.
 };
 
 static std::unordered_map<int, DXRT_RawUpload> dxrtRawUploads;
@@ -529,15 +544,33 @@ static void GL_QueueRawUpload(int id, const byte* data, int width, int height)
 		dxrtRawRetired.push_back(slot.texture);
 		slot.texture = nullptr;
 	}
+	const bool created = !slot.texture;
 	slot.width = width;
 	slot.height = height;
-	if (!slot.texture)
+	if (created)
 		tr_create_texture_2d(renderer, width, height, tr_sample_count_1,
 			tr_format_r8g8b8a8_unorm, 1, nullptr, false,
 			tr_texture_usage_sampled_image | tr_texture_usage_storage_image, &slot.texture);
 	auto& upload = dxrtRawUploads[id];
-	upload.pixels.assign(data, data + size_t(width) * height * 4);
-	upload.pending = true;
+    // The full-resolution phone overlay is submitted even when only a HUD
+    // counter changes. Keep the CPU copy and upload just the changed rows.
+    const size_t pitch = size_t(width) * 4;
+    if (created || upload.pixels.size() != pitch * height) {
+        upload.pixels.assign(data, data + pitch * height);
+        upload.firstRow = 0;
+        upload.endRow = height;
+        return;
+    }
+    UINT first = 0, end = height;
+    auto sameRow = [&](UINT y) {
+        return !memcmp(upload.pixels.data() + pitch*y, data + pitch*y, pitch);
+    };
+    while (first < end && sameRow(first)) ++first;
+    if (first == end) return;
+    while (end > first + 1 && sameRow(end-1)) --end;
+    memcpy(upload.pixels.data() + pitch*first, data + pitch*first, pitch*(end-first));
+    upload.firstRow = upload.endRow ? (std::min)(upload.firstRow, first) : first;
+    upload.endRow = (std::max)(upload.endRow, end);
 }
 
 static void GL_RetireRawUploads()
@@ -550,7 +583,7 @@ static void GL_FlushRawUploads()
 {
 	const auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 	for (auto& [id, upload] : dxrtRawUploads) {
-		if (!upload.pending) continue;
+		if (!upload.endRow) continue;
 		auto* target = textures[id].texture->dx_resource;
 		const auto desc = target->GetDesc();
 		D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout = {};
@@ -563,16 +596,27 @@ static void GL_FlushRawUploads()
 				nullptr, IID_PPV_ARGS(upload.staging.ReleaseAndGetAddressOf())));
 			upload.capacity = bytes;
 		}
-		D3D12_SUBRESOURCE_DATA source = {};
-		source.pData = upload.pixels.data();
-		source.RowPitch = textures[id].width * 4;
-		source.SlicePitch = source.RowPitch * textures[id].height;
+        const size_t pitch = size_t(textures[id].width) * 4;
+        const size_t stride = layout.Footprint.RowPitch;
+        const D3D12_RANGE noRead{};
+        byte* dst = nullptr;
+        ThrowIfFailed(upload.staging->Map(0, &noRead, reinterpret_cast<void**>(&dst)));
+        const auto first = upload.firstRow, end = upload.endRow;
+        dst += layout.Offset;
+        if (pitch == stride)
+            memcpy(dst + pitch*first, upload.pixels.data() + pitch*first, pitch*(end-first));
+        else for (UINT y = first; y < end; ++y)
+            memcpy(dst + stride*y, upload.pixels.data() + pitch*y, pitch);
+        const D3D12_RANGE written{layout.Offset + stride*first, layout.Offset + stride*(end-1) + pitch};
+        upload.staging->Unmap(0, &written);
+        const CD3DX12_TEXTURE_COPY_LOCATION src(upload.staging.Get(), layout), dest(target, 0);
+        const D3D12_BOX box{0, first, 0, layout.Footprint.Width, end, 1};
 		m_commandList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::Transition(
 			target, sampled, D3D12_RESOURCE_STATE_COPY_DEST));
-		UpdateSubresources(m_commandList.Get(), target, upload.staging.Get(), 0, 0, 1, &source);
+		m_commandList->CopyTextureRegion(&dest, 0, first, 0, &src, &box);
 		m_commandList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::Transition(
 			target, D3D12_RESOURCE_STATE_COPY_DEST, sampled));
-		upload.pending = false;
+		upload.endRow = 0;
 	}
 	dxrtRawInFlight.swap(dxrtRawRetired);
 }

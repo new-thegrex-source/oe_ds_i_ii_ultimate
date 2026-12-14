@@ -1,0 +1,46 @@
+// Wall trim for the HD OE2 diffuse art. The horizontal and vertical units are
+// fractions of one texture repeat. Depths are in world units (one tile is 64).
+// wallRelief footDepth crownDepth insetAlong insetAcross u0 v0 u1 v1 u2 v2 u3 v3
+Textures/WTEXELS_HD/WALL16.png
+{
+    // Timber lintel and its iron end straps.
+    wallRelief 0 1.65 .0004 .075  0 0  1 0  1 .110  0 .110
+    wallRelief 1.63 1.86 .045 .06  0 .001  .092 .001  .092 .108  0 .108
+    wallRelief 1.63 1.86 .045 .06  .900 .001  1 .001  1 .108  .900 .108
+}
+
+Textures/WTEXELS_HD/WALL25.png
+{
+    // Lintel above the rubble and the two stiles below it.
+    wallRelief 0 1.65 .0004 .075  0 0  1 0  1 .110  0 .110
+    wallRelief 1.63 1.86 .045 .06  0 .001  .092 .001  .092 .108  0 .108
+    wallRelief 1.63 1.86 .045 .06  .900 .001  1 .001  1 .108  .900 .108
+    wallRelief 0 1.28 .14 .006  0 .110  .051 .110  .048 1  0 1
+    wallRelief 0 1.28 .12 .006  .942 .110  1 .110  1 1  .942 1
+}
+
+Textures/WTEXELS_HD/WALL27.png
+{
+    // Lintel and diagonal props, joined by a shoe at the floor.
+    wallRelief 0 1.65 .0004 .075  0 0  1 0  1 .110  0 .110
+    wallRelief 1.63 1.86 .045 .06  0 .001  .092 .001  .092 .108  0 .108
+    wallRelief 1.63 1.86 .045 .06  .900 .001  1 .001  1 .108  .900 .108
+    wallRelief 0 1.90 .012 .105  .028 .213  .385 .834  .508 .834  .102 .115
+    wallRelief 0 1.90 .012 .105  .906 .115  .500 .834  .623 .834  .977 .213
+    wallRelief 0 2.25 .032 .060  .383 .829  .632 .829  .627 .964  .385 .964
+}
+
+Textures/WTEXELS_HD/WALL28.png
+{
+    // Continuous band, bevelled stone plaque and flanking corner blocks.
+    wallRelief 0 4.5 .0004 .040  0 0  1 0  1 .274  0 .274
+    wallRelief 4.48 5.25 .018 .098  .127 .038  .867 .038  .868 .221  .125 .221
+    wallRelief 4.48 5.25 .075 .085  .013 .050  .115 .050  .115 .219  .013 .219
+    wallRelief 4.48 5.25 .075 .085  .873 .050  .987 .050  .987 .219  .873 .219
+    // The points on the plate stand just proud of the surrounding carving.
+    wallRelief 5.23 5.85 .46 .46  .214 .127  .244 .098  .274 .127  .244 .165
+    wallRelief 5.23 5.85 .46 .46  .340 .127  .370 .098  .400 .127  .370 .165
+    wallRelief 5.23 5.85 .46 .46  .469 .127  .499 .098  .529 .127  .499 .165
+    wallRelief 5.23 5.85 .46 .46  .595 .127  .625 .098  .655 .127  .625 .165
+    wallRelief 5.23 5.85 .46 .46  .726 .127  .756 .098  .786 .127  .756 .165
+}

@@ -239,14 +239,14 @@ int lightSort( const void* a, const void* b )
 	return light1.distance - light2.distance;
 }
 
-void GL_BuildLightList( float x, float y, float z )
+int GL_BuildLightList( float x, float y, float z )
 {
 	int numVisLights = 0;
 	const bool id4Lighting = DXRT_IdTech4LightingActive();
 
 	if( sceneLights == NULL )
 	{
-		return;
+		return 0;
 	}
 
 	memset( sceneLights, 0, sizeof( sceneLightInfo_t ) * MAX_DRAW_LIGHTS );
@@ -322,4 +322,5 @@ void GL_BuildLightList( float x, float y, float z )
 	}
 
 	numWorldLights = numStaticWorldLights;
+	return numVisLights;
 }

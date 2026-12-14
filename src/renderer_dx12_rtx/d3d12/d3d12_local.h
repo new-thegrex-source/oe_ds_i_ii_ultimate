@@ -56,6 +56,8 @@ struct dxrVertex_t
 	vec4_t materialTile = {};
 };
 
+float DXRT_SceneExposure();
+
 struct dxrSurface_t
 {
 	int startVertex;
@@ -133,7 +135,7 @@ void					 GL_RenderUI( ID3D12GraphicsCommandList4* cmdList, ID3D12CommandAllocat
 extern tr_render_target* uiRenderTarget;
 void					 GL_UpdateUI();
 
-void					 GL_BuildLightList( float x, float y, float z );
+int                      GL_BuildLightList( float x, float y, float z );
 void					 GL_ClearLights();
 void					 GL_WaitForPreviousFrame();
 
@@ -146,7 +148,19 @@ void					 GL_Upload32( int textureId, unsigned* data, int width, int height, int
 tr_texture*				 GL_GetUITexture( int textureId );
 void					 GL_AddUITexturedQuad( float x, float y, float w, float h,
 	float s1, float t1, float s2, float t2, tr_texture* texture, const float* color );
-void					 GL_AddUITriangles( int numVerts, const float* xywstcolor, tr_texture* texture, float alphaTest, bool clamp, bool additive, const float *lightUV, const float *viewUV, bool testModelDepth, bool pbr, bool emissive );
+struct DxrtProjectedVertex {
+	float x, y, depth, s, t, r, g, b, opacity;
+	float skyUV[2]{};
+};
+void GL_AddUITriangles(int numVerts, const DxrtProjectedVertex* vertices, tr_texture* texture, float alphaTest, bool clamp, bool additive, const float* lightUV, const float* viewUV, bool testModelDepth, bool pbr, bool emissive, int zone);
+
+// Each projected sprite gets an 8x8 grid of world-space sky visibility samples.
+constexpr unsigned spriteSkyGrid = 8, spriteSkyAtlasSize = 512;
+constexpr unsigned spriteSkyAcross = spriteSkyAtlasSize / spriteSkyGrid;
+constexpr unsigned maxSpriteSkies = spriteSkyAcross * spriteSkyAcross;
+struct DxrtSpriteSkyReceiver { vec4_t corners[4], energy; };
+extern std::vector<DxrtSpriteSkyReceiver> spriteSkyReceivers;
+extern tr_texture* spriteSkyTexture;
 
 extern int			 r_invalidateDXRData;
 

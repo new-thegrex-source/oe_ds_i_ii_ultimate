@@ -115,6 +115,7 @@
   <ItemGroup>
     <ClInclude Include="..\src\renderer_dx12_rtx\dxrt_bridge.h" />
     <ClInclude Include="..\src\renderer_dx12_rtx\dxrt_id4_proc.h" />
+    <ClInclude Include="..\src\renderer_dx12_rtx\dxrt_dark_forest.inc" />
     <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\d3d12_local.h" />
     <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\d3dx12.h" />
     <ClInclude Include="..\src\renderer_dx12_rtx\d3d12\DXRHelper.h" />

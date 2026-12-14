@@ -1,6 +1,7 @@
 //Microsoft Developer Studio generated resource script.
 //
 #include "win_resource.h"
+#include "../qcommon/oe_version.h"
 
 #define APSTUDIO_READONLY_SYMBOLS
 /////////////////////////////////////////////////////////////////////////////
@@ -54,6 +55,28 @@ END
 // Icon with lowest ID value placed first to ensure application icon
 // remains consistent on all systems.
 IDI_ICON1               ICON    DISCARDABLE     "misc/tremulous.ico"
+
+1 VERSIONINFO
+ FILEVERSION OE_FILE_VERSION
+ PRODUCTVERSION OE_FILE_VERSION
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "Orcs & Elves client"
+            VALUE "FileVersion", PRODUCT_VERSION
+            VALUE "ProductName", "oe-client"
+            VALUE "ProductVersion", PRODUCT_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
 
 
 /////////////////////////////////////////////////////////////////////////////

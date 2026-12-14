@@ -61,6 +61,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define RDF_OEDS_RTX_LIGHTS 0x0040
 #define RDF_OE_CUSTOM_WORLD 0x0080
 #define RDF_OE_AUTHORED_LIGHTS 0x0100
+#define RDF_OE_WAND_HURT 0x0200
+#define RDF_OE_WAND_INVISIBLE 0x0400
 #define RDF_OE2_LOW_CEILING 0x0010   // BREW scene ceiling at one tile
 #define RDF_HYPERSPACE		0x0004		// teleportation effect
 
@@ -86,6 +88,7 @@ typedef enum {
 	RT_LIGHTNING,
 	RT_PORTALSURFACE,		// doesn't draw anything, just info for portals
 
+	RT_OE_CAMPFIRE,          // DXR volume: origin at the base, radius holds the scale
 	RT_MAX_REF_ENTITY_TYPE
 } refEntityType_t;
 

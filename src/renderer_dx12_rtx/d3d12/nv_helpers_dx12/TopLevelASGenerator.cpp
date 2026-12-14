@@ -87,9 +87,10 @@ void TopLevelASGenerator::ComputeASBufferSizes( ID3D12Device5* device,		// Devic
 	// the acceleration structure
 	UINT64*													   resultSizeInBytes, // Required GPU memory to store the acceleration
 	// structure
-	UINT64*													   descriptorsSizeInBytes // Required GPU memory to store instance
+	UINT64*													   descriptorsSizeInBytes, // Required GPU memory to store instance
 																					  // descriptors, containing the matrices,
 																					  // indices etc.
+	UINT maxInstances
 )
 {
 	// The generated AS can support iterative updates. This may change the final
@@ -103,7 +104,7 @@ void TopLevelASGenerator::ComputeASBufferSizes( ID3D12Device5* device,		// Devic
 	prebuildDesc			 = {};
 	prebuildDesc.Type		 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
 	prebuildDesc.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-	prebuildDesc.NumDescs	 = static_cast<UINT>( 50000 /*m_instances.size()*/ );
+	prebuildDesc.NumDescs	 = (std::max)(maxInstances, static_cast<UINT>(m_instances.size()));
 	prebuildDesc.Flags		 = m_flags;
 
 	// This structure is used to hold the sizes of the required scratch memory and
@@ -124,13 +125,13 @@ void TopLevelASGenerator::ComputeASBufferSizes( ID3D12Device5* device,		// Devic
 	m_scratchSizeInBytes = info.ScratchDataSizeInBytes;
 	// The instance descriptors are stored as-is in GPU memory, so we can deduce
 	// the required size from the instance count
-	m_instanceDescsSizeInBytes = ROUND_UP( sizeof( D3D12_RAYTRACING_INSTANCE_DESC ) * static_cast<UINT64>( 50000 ), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT );
+	m_instanceDescsSizeInBytes = ROUND_UP( sizeof( D3D12_RAYTRACING_INSTANCE_DESC ) * prebuildDesc.NumDescs, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT );
 
 	*scratchSizeInBytes		= m_scratchSizeInBytes;
 	*resultSizeInBytes		= m_resultSizeInBytes;
 	*descriptorsSizeInBytes = m_instanceDescsSizeInBytes;
 }
-#pragma optimize( "", off )
+
 //--------------------------------------------------------------------------------------------------
 //
 // Enqueue the construction of the acceleration structure on a command list,
@@ -150,9 +151,12 @@ void TopLevelASGenerator::Generate( ID3D12GraphicsCommandList4* commandList,   /
 																							 // is requested
 )
 {
+	if (m_instances.size() > m_instanceDescsSizeInBytes / sizeof(D3D12_RAYTRACING_INSTANCE_DESC))
+		throw std::logic_error("Top-level instance capacity exceeded");
 	// Copy the descriptors in the target descriptor buffer
 	D3D12_RAYTRACING_INSTANCE_DESC* instanceDescs;
-	descriptorsBuffer->Map( 0, nullptr, reinterpret_cast<void**>( &instanceDescs ) );
+	const D3D12_RANGE noRead{};
+	descriptorsBuffer->Map( 0, &noRead, reinterpret_cast<void**>( &instanceDescs ) );
 	if( !instanceDescs )
 	{
 		throw std::logic_error( "Cannot map the instance descriptor buffer - is it "
@@ -161,36 +165,18 @@ void TopLevelASGenerator::Generate( ID3D12GraphicsCommandList4* commandList,   /
 
 	auto instanceCount = static_cast<UINT>( m_instances.size() );
 
-	// Initialize the memory to zero on the first time only
-	if( !updateOnly )
-	{
-		ZeroMemory( instanceDescs, m_instanceDescsSizeInBytes );
-	}
-
-	// Create the description for each instance
-	for( uint32_t i = 0; i < instanceCount; i++ )
-	{
-		// Instance ID visible in the shader in InstanceID()
-		instanceDescs[i].InstanceID = m_instances[i].instanceID;
-
-		// Index of the hit group invoked upon intersection
-		instanceDescs[i].InstanceContributionToHitGroupIndex = 0;
-
-		// Instance flags, including backface culling, winding, etc - TODO: should
-		// be accessible from outside
-		instanceDescs[i].Flags = D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
-
-		// Instance transform matrix
-		DirectX::XMMATRIX m = XMMatrixTranspose( m_instances[i].transform ); // GLM is column major, the INSTANCE_DESC is row major
-		memcpy( instanceDescs[i].Transform, &m, sizeof( instanceDescs[i].Transform ) );
-
-		// Get access to the bottom level
-		instanceDescs[i].AccelerationStructure = m_instances[i].bottomLevelAS->GetGPUVirtualAddress();
-
-		// Visibility mask, always visible here - TODO: should be accessible from
-		// outside
-		instanceDescs[i].InstanceMask = m_instances[i].hitGroupIndex;
-	}
+    // Bitfield writes read back the containing word. Build in cached CPU memory
+    // and stream complete descriptors to the write-combined upload heap.
+    for (UINT i = 0; i < instanceCount; ++i) {
+        const auto& instance = m_instances[i];
+        D3D12_RAYTRACING_INSTANCE_DESC desc{};
+        desc.InstanceID = instance.instanceID;
+        desc.InstanceMask = instance.hitGroupIndex;
+        desc.AccelerationStructure = instance.bottomLevelAS->GetGPUVirtualAddress();
+        const auto m = DirectX::XMMatrixTranspose(instance.transform);
+        memcpy(desc.Transform, &m, sizeof(desc.Transform));
+        memcpy(instanceDescs + i, &desc, sizeof(desc));
+    }
 
 	descriptorsBuffer->Unmap( 0, nullptr );
 

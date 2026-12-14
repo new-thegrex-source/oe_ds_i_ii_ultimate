@@ -16,6 +16,7 @@
  */
 
 #include "render_local.h"
+#include "oe_vm.h"
 #include "oe_hw.h"
 
 /* 0x00042ed0 World (x, y) -> view space using the 2x3 matrix Render.viewPlane. */
@@ -775,6 +776,7 @@ void Render_renderScene(Render *render)
 			render->cnt1884c[0]++;
 			Render_drawSprite(render, s);
 		}
+		Render_drawHiddenDeaths(render);
 	}
 
 	if (g_app->statPeakSprites < render->cnt1884c[0])
@@ -837,6 +839,13 @@ void Render_render(Render *render, int viewX, int viewY, int viewZ, int angle)
 	x = viewX - (rshl(render->viewCos, 4) >> 16);
 	y = viewY + (rshl(render->viewSin, 4) >> 16);
 	z = viewZ;
+	if (app->player && app->player->isFamiliar && Options_bobFirstPerson()) {
+		/* Look from Bob's tile at his eye level. Movement and hole interactions
+		 * continue to use the original player coordinates and height. */
+		x = viewX;
+		y = viewY;
+		z -= 7;
+	}
 	render->shakeX = 0;
 	render->shakeY = 0;
 	if (now < render->shakeEndTime) {

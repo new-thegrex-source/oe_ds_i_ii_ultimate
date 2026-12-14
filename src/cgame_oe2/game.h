@@ -13,13 +13,16 @@
 #include "platform.h"
 #include "types.h"
 #include "protos.h"
-#include "../cgame_oe2_DLC01/quest.h"
+
+#define OE2_PLAYER_WEAPONS 11
 
 /* port: free movement (freemove.c, oe_moveMode in the options; OE_MOVE_* in oe_public.h) */
 #include "oe_public.h"
 int FreeMove_mode(void);
 int FreeMove_stepCostsTurn(void);
 int FreeMove_update(Canvas *cv, int canMove);
+int Render_censorMonster(const Entity *entity);
+void Render_queueHiddenDeath(Render *render, const Sprite *sprite);
 
 /* The original reached every subsystem through GETAPPINSTANCE(); the port keeps
  * one global applet instead. */
@@ -30,6 +33,7 @@ extern Applet *g_app;
 /* Engine lifecycle used by main.c (implemented in app.c). */
 Applet *App_create(int screenW, int screenH);
 void App_destroy(Applet *app);
+void Render_kegUsed(Sprite *sprite);
 
 /* Report something the port does not handle yet, once per call site. */
 #define OE2_UNIMPLEMENTED(what) \

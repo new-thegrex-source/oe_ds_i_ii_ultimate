@@ -1036,15 +1036,6 @@ int Render_beginLoadMapData(Render *r)
 			Render_registerTile(r, tile);
 		}
 	}
-	#ifdef OE2_DLC01
-	/* The integrated quest can exchange the three rat variants for three orcs. */
-	if (r->mapIdx == OE2_DLC01_TUNNELS)
-		for (int type = 17; type <= 19; ++type) {
-			Render_registerTile(r, type);
-			registerSpriteExtras(r, type);
-		}
-	#endif
-	Dlc01_RegisterDragon(r);
 	/* media that can appear on any map (effects, drops, gibs, ...) */
 	Render_registerTile(r, 0x17);
 	Render_registerTile(r, 0xff);

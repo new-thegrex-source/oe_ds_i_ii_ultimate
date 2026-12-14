@@ -34,29 +34,8 @@ void						  RE_ShutdownRaytracingMap()
 	// Clear the scene vertexes.
 	sceneVertexes.clear();
 
-	// Let's delete all of our acceleration structures.
-	for( int i = 0; i < dxrMeshList.size(); i++ )
-	{
-		if( dxrMeshList[i]->buffers.pInstanceDesc.Get() != NULL )
-		{
-			dxrMeshList[i]->buffers.pInstanceDesc->Release();
-		}
-
-		if( dxrMeshList[i]->buffers.pResult.Get() != NULL )
-		{
-			dxrMeshList[i]->buffers.pResult->Release();
-		}
-
-		if( dxrMeshList[i]->buffers.pScratch.Get() != NULL )
-		{
-			dxrMeshList[i]->buffers.pScratch->Release();
-		}
-	}
-
+	// Each mesh owns the COM references to its acceleration structure.
+	for (auto* mesh : dxrMeshList) delete mesh;
 	dxrMeshList.clear();
-
-	if( m_vertexBuffer.Get() != NULL )
-	{
-		m_vertexBuffer->Release();
-	}
+	m_vertexBuffer.Reset();
 }

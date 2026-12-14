@@ -2,6 +2,7 @@
 //
 
 #include "d3d12_local.h"
+#include "../dxrt_id4_proc.h"
 #include "nv_helpers_dx12/BottomLevelASGenerator.h"
 #include "nv_helpers_dx12/TopLevelASGenerator.h"
 #include <vector>
@@ -942,8 +943,8 @@ void* GL_LoadDXRMesh( msurface_t* surfaces, int numSurfaces, int bModelIndex )
 /*
 ** LerpMeshVertexes
 */
-static void LoadMD3FrameVertices(int materialInfo, const md3Surface_t* surf, int frame,
-    dxrVertex_t* vertices, float x, float y, float w, float h)
+static void LoadMD3FrameVertices(const dxrVertex_t& layout, const md3Surface_t* surf, int frame,
+    dxrVertex_t* vertices)
 {
     const byte* surface = reinterpret_cast<const byte*>(surf);
     const auto* xyzNormals = reinterpret_cast<const md3XyzNormal_t*>(surface + surf->ofsXyzNormals)
@@ -953,6 +954,7 @@ static void LoadMD3FrameVertices(int materialInfo, const md3Surface_t* surf, int
 
     for (int i = 0; i < surf->numVerts; ++i) {
         dxrVertex_t& vertex = vertices[i];
+        vertex = layout;
         const md3XyzNormal_t& source = xyzNormals[i];
         for (int axis = 0; axis < 3; ++axis)
             vertex.xyz[axis] = source.xyz[axis] * MD3_XYZ_SCALE;
@@ -967,11 +969,6 @@ static void LoadMD3FrameVertices(int materialInfo, const md3Surface_t* surf, int
 
         vertex.st[0] = texCoords[i].st[0];
         vertex.st[1] = texCoords[i].st[1];
-        vertex.st[2] = materialInfo;
-        vertex.vtinfo[0] = x;
-        vertex.vtinfo[1] = y;
-        vertex.vtinfo[2] = w;
-        vertex.vtinfo[3] = h;
     }
 }
 
@@ -985,7 +982,6 @@ void* GL_LoadMD3RaytracedMesh( md3Header_t* mod, int frame )
 	mesh->startSceneVertex = sceneVertexes.size();
 	mesh->numSceneVertexes = 0;
 
-	float		  x, y, w, h;
 	char		  textureName[512];
 
 	md3Surface_t* surf = ( md3Surface_t* )( ( byte* )mod + mod->ofsSurfaces );
@@ -999,14 +995,6 @@ void* GL_LoadMD3RaytracedMesh( md3Header_t* mod, int frame )
 		//	mesh->alphaSurface = shader->alphaSurface;
 		// }
 
-		COM_StripExtension( COM_SkipPath( ( char* )shader->name ), textureName );
-		GL_FindMegaTile( textureName, &x, &y, &w, &h );
-		if ( w < 0 && shader->name[0] ) {
-			DXRT_RegisterWorldTexture( textureName, shader->name );
-			GL_FindMegaTile( textureName, &x, &y, &w, &h );
-		}
-
-		int			 startVert	  = mesh->meshVertexes.size();
 		dxrVertex_t* meshVertexes = new dxrVertex_t[surf->numVerts];
 
 		int			 materialInfo = 1;
@@ -1016,7 +1004,18 @@ void* GL_LoadMD3RaytracedMesh( md3Header_t* mod, int frame )
 				materialInfo = 5;
 		}
 
-		LoadMD3FrameVertices(materialInfo, surf, frame, meshVertexes, x, y, w, h);
+		dxrVertex_t layout{};
+		layout.st[2] = (float)materialInfo;
+		if (!DXRT_ModelMaterial(shader->name, layout)) {
+			auto& tile = layout.vtinfo;
+			COM_StripExtension(COM_SkipPath(shader->name), textureName);
+			GL_FindMegaTile(textureName, tile[0], tile[1], tile[2], tile[3]);
+			if (tile[2] < 0 && shader->name[0]) {
+				DXRT_RegisterWorldTexture(textureName, shader->name);
+				GL_FindMegaTile(textureName, tile[0], tile[1], tile[2], tile[3]);
+			}
+		}
+		LoadMD3FrameVertices(layout, surf, frame, meshVertexes);
 
 		int	 indexes   = surf->numTriangles * 3;
 		int* triangles = ( int* )( ( byte* )surf + surf->ofsTriangles );
@@ -1044,6 +1043,8 @@ void* GL_LoadMD3RaytracedMesh( md3Header_t* mod, int frame )
 	{
 		for( int i = 0; i < mesh->numSceneVertexes; i += 3 )
 		{
+			// A mapped material stores the atlas rectangles in these two vertex attributes.
+			if (sceneVertexes[mesh->startSceneVertex + i].st[2] < 0) continue;
 			float* pA = &sceneVertexes[mesh->startSceneVertex + i + 0].xyz[0];
 			float* pC = &sceneVertexes[mesh->startSceneVertex + i + 1].xyz[0];
 			float* pB = &sceneVertexes[mesh->startSceneVertex + i + 2].xyz[0];
@@ -1166,6 +1167,17 @@ void* GL_LoadPolyRaytracedMesh( shader_t* shader, polyVert_t* verts, int numVert
 	return mesh;
 }
 
+static bool blasScratchInFlight = false;
+
+// Only the first dispatch after a rebuild needs these temporary BLAS buffers.
+// The TLAS has separate scratch storage and is rebuilt every frame.
+static void DXRT_RetireBlasScratch()
+{
+	if (!blasScratchInFlight) return;
+	for (auto* mesh : dxrMeshList) mesh->buffers.pScratch.Reset();
+	blasScratchInFlight = false;
+}
+
 void GL_FinishVertexBufferAllocation()
 {
 	//	ThrowIfFailed(m_commandList->Reset(m_commandAllocator.Get(), m_pipelineState.Get()));
@@ -1202,6 +1214,7 @@ void GL_FinishVertexBufferAllocation()
 	{
 		dxrMesh_t*								mesh = dxrMeshList[i];
 
+		if (!mesh->numSceneVertexes) continue;
 		nv_helpers_dx12::BottomLevelASGenerator bottomLevelAS;
 		bottomLevelAS.AddVertexBuffer( m_vertexBuffer.Get(), mesh->startSceneVertex * sizeof( dxrVertex_t ), mesh->numSceneVertexes, sizeof( dxrVertex_t ), NULL, 0, !mesh->alphaSurface );
 
@@ -1234,6 +1247,7 @@ void GL_FinishVertexBufferAllocation()
 
 		bottomLevelAS.Generate( m_commandList.Get(), mesh->buffers.pScratch.Get(), mesh->buffers.pResult.Get(), false, nullptr );
 	}
+	blasScratchInFlight = true;
 
 	// Flush the command list and wait for it to finish
 	// m_commandList->Close();

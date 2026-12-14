@@ -331,7 +331,7 @@ int CombatEntity_calcHit(CombatEntity *atk, CombatEntity *def, int *res)
 {
 	Combat *combat = g_app->combat;
 	Player *player = g_app->player;
-	WeaponInfo *wp = atk == &player->ce ? OE2_PLAYER_WEAPON(atk->weapon) : &combat->weapons[atk->weapon];
+	WeaponInfo *wp = &combat->weapons[atk->weapon];
 	int dx = atk->x - def->x;
 	int dy = atk->y - def->y;
 	int distSq = mul32(dy, dy) + mul32(dx, dx);
@@ -410,7 +410,7 @@ int CombatEntity_calcDamage(CombatEntity *atk, CombatEntity *def, int *res)
 {
 	Combat *combat = g_app->combat;
 	int w = atk->weapon;
-	WeaponInfo *wp = atk == &g_app->player->ce ? OE2_PLAYER_WEAPON(w) : &combat->weapons[w];
+	WeaponInfo *wp = &combat->weapons[w];
 	int dmg = Combat_getWeaponDamage(&wp->dmgMin, w);
 	int dmgMax = wp->dmgMax;
 
@@ -544,7 +544,7 @@ String *Combat_getArmorDescription(Combat *combat, int armorType)
 String *Combat_getWeaponDescription(Combat *combat, int weapon)
 {
 	Canvas *canvas = g_app->canvas;
-	WeaponInfo *wp = OE2_PLAYER_WEAPON(weapon);
+	WeaponInfo *wp = &combat->weapons[weapon];
 	String *s = &combat->description;
 
 	String_setLength(s, 0);

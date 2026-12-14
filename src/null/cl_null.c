@@ -30,10 +30,11 @@ void CL_HwTexture( const oeHwTexture_t *desc, const void *pixels, const byte *ma
 void CL_HwScene( const oeHwScene_t *scene, const oeHwQuad_t *quads, const short *flatTiles, const unsigned short *screen ) {
 	(void)scene; (void)quads; (void)flatTiles; (void)screen;
 }
-void CL_HwScreen( const unsigned short *px, int w, int h, int pitch ) { (void)px; (void)w; (void)h; (void)pitch; }
+void CL_HwScreen( const unsigned short *px, int w, int h, int pitch, qboolean unchanged ) { (void)px; (void)w; (void)h; (void)pitch; (void)unchanged; }
 qboolean CL_HwFreeView( int *view ) { (void)view; return qfalse; }
 byte *CL_LoadImageRGBA( const char *name, int *w, int *h ) { (void)name; *w = *h = 0; return NULL; }
 void CL_HwTexturesChanged( void ) {}
+int CL_FreePose( int enabled, int reset ) { return 0; }
 int CL_FreeMove( oeFreeMove_t *move ) { Com_Memset( move, 0, sizeof( *move ) ); return 0; }	/* QA runs turn-based */
 void CL_HwLeaveQ3( void ) {}
 void CL_HwSelectGameBSP( const char *name ) { (void)name; }
@@ -69,6 +70,7 @@ void CL_BrewDsAddScene(int fade){(void)fade;}
 qboolean CL_BrewDsStaticQuad(const oeHwQuad_t *quad,int source){(void)quad;(void)source;return qfalse;}
 
 qboolean CL_HwGpuSprite(const oeHdSprite_t *c,unsigned short *d,const byte *r,int w,int h){(void)c;(void)d;(void)r;(void)w;(void)h;return qfalse;}
+qboolean CL_HwQueueViewWeapon(const oeHdSprite_t *cmd) { (void)cmd; return qfalse; }
 void CL_HwSpriteBarrier(void){}
 void CL_HwDiscardSprites(void){}
 void CL_HwPrepareSprites(const unsigned short *p,int w,int h,int s){(void)p;(void)w;(void)h;(void)s;}

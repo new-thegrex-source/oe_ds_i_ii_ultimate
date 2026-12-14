@@ -38,6 +38,7 @@ equ trap_PipeWrite                  -32
 equ trap_HwTexture                  -33
 equ trap_HwScene                    -34
 equ trap_HwFreeView                 -35
+equ trap_FreePose                   -96
 equ trap_FreeMove                   -36
 equ trap_Exec                       -37
 equ trap_ResImage                   -38

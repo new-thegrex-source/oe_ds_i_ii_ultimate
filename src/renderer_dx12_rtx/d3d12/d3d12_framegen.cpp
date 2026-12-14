@@ -23,6 +23,9 @@ struct FrameGeneration {
     bool enabled = false;
     bool supported = false;
     bool failed = false;
+    HWND window = nullptr;
+    Uint32 sceneStart = 0, lastScene = 0;
+    bool warmingUp = false;
     UINT minDimension = 0;
     UINT width = 0, height = 0;
     int lastTime = 0;
@@ -182,8 +185,9 @@ bool InitFrameGeneration(IDXGIAdapter1* adapter, ComPtr<IDXGIFactory4>& factory)
     return true;
 }
 
-void StartFrameGeneration(IDXGIAdapter1* adapter, ComPtr<IDXGIFactory4>& factory)
+void StartFrameGeneration(IDXGIAdapter1* adapter, ComPtr<IDXGIFactory4>& factory, HWND window)
 {
+    fg.window = window;
     if (!InitFrameGeneration(adapter, factory)) {
         StopFrameGeneration();
         ReleaseFrameGeneration();
@@ -197,6 +201,8 @@ ID3D12Device5* FrameGenerationQueueDevice()
 
 void SetFrameGeneration(bool enabled, UINT width = 0, UINT height = 0)
 {
+    if (!enabled)
+        fg.warmingUp = false;
     if (!fg.supported || (fg.enabled == enabled && (!enabled || (fg.width == width && fg.height == height))))
         return;
     sl::ReflexOptions reflex{};
@@ -276,9 +282,26 @@ void SetFrameGenerationCamera(const DirectX::XMMATRIX& view, const DirectX::XMMA
 bool PrepareFrameGeneration()
 {
     const bool wanted = fg.supported && !fg.failed && fg.token && nvidiaFrame.dlss && nvidiaFrame.upscaled &&
-        ri.Cvar_Get("r_useDLSSFrameGen", "0", CVAR_ARCHIVE)->integer;
-    SetFrameGeneration(wanted, nvidiaFrame.width, nvidiaFrame.height);
-    if (!wanted || !fg.enabled)
+        ri.Cvar_Get("r_useDLSSFrameGen", "0", CVAR_ARCHIVE)->integer &&
+        GetForegroundWindow() == fg.window && !IsIconic(fg.window);
+    if (!wanted) {
+        SetFrameGeneration(false);
+        return false;
+    }
+    // Let focus and the real frame cadence settle after a loading screen or
+    // alt-tab. Otherwise the swap chain can toggle interpolation on every flip.
+    if (!fg.enabled) {
+        const Uint32 now = SDL_GetTicks();
+        if (!fg.warmingUp || now - fg.lastScene > 100)
+            fg.sceneStart = now;
+        fg.warmingUp = true;
+        fg.lastScene = now;
+        if (now - fg.sceneStart < 500)
+            return false;
+        fg.constants.reset = sl::Boolean::eTrue;
+    }
+    SetFrameGeneration(true, nvidiaFrame.width, nvidiaFrame.height);
+    if (!fg.enabled)
         return false;
     if (fg.setConstants(fg.constants, *fg.token, frameGenViewport) == sl::Result::eOk)
         return true;
@@ -359,7 +382,7 @@ void PresentFrameGeneration()
 #else
 namespace {
 bool CanTryFrameGeneration(IDXGIAdapter1*) { return false; }
-void StartFrameGeneration(IDXGIAdapter1*, ComPtr<IDXGIFactory4>&) {}
+void StartFrameGeneration(IDXGIAdapter1*, ComPtr<IDXGIFactory4>&, HWND) {}
 void StopFrameGeneration() {}
 void ReleaseFrameGeneration() {}
 ID3D12Device5* FrameGenerationQueueDevice() { return m_device.Get(); }

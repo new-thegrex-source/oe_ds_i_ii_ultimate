@@ -80,8 +80,10 @@ const char	*OE_TexelOverride( int source );	/* oeHwTexture_t.source -> an image 
 void		OE_ResSetMapTexels(const char *stem);
 const char	*OE_SpriteModelOverride( int source );
 const char	*OE_DsSpriteModelOverride( int texel );
-void		OE_RegisterSpriteModelOverrides( qhandle_t (*registerModel)(const char *) );
+void		OE_RegisterSpriteModelOverrides( qhandle_t (*registerModel)(const char *), qboolean includeDs );
+void        OE_PreloadWallModels(void (*registerImage)(const char *));
 int OE_HdSprite(const oeHdSprite_t *cmd,unsigned short *dst);
+qboolean CL_HwQueueViewWeapon(const oeHdSprite_t *cmd);
 qboolean CL_HwGpuSprite(const oeHdSprite_t *cmd,unsigned short *dst,const byte *rgba,int width,int height);
 void CL_HwSpriteBarrier(void);
 void CL_HwRasterBarrier(const oeRaster_t *cmd,unsigned short *dst);
@@ -183,7 +185,7 @@ void		CL_HwTexture( const oeHwTexture_t *desc, const void *pixels, const byte *m
 void		CL_HwScene( const oeHwScene_t *scene, const oeHwQuad_t *quads, const short *flatTiles,
 				const unsigned short *screen );
 /* the game presented a frame (OE_TRAP_SCREEN_UPDATE): a 3D view described since the last one goes with it */
-void		CL_HwScreen( const unsigned short *px, int w, int h, int pitch );
+void		CL_HwScreen( const unsigned short *px, int w, int h, int pitch, qboolean unchanged );
 /* OE_TRAP_HW_FREEVIEW: qtrue and view = x, y, z, angle while the free camera flies over the game's map */
 qboolean	CL_HwFreeView( int *view );
 void		CL_HwLeaveQ3( void );		/* back to the game's own view (oemap) */
@@ -191,6 +193,7 @@ void		CL_HwLeaveQ3( void );		/* back to the game's own view (oemap) */
 byte		*CL_LoadImageRGBA( const char *name, int *w, int *h );
 void		CL_HwTexturesChanged( void );	/* upload the 3D view's textures again (the overrides changed) */
 /* OE_TRAP_FREE_MOVE: fills the free movement input, returns the mode (oe_moveMode) */
+int CL_FreePose( int enabled, int reset );
 int			CL_FreeMove( oeFreeMove_t *move );
 /* fs_game oeds without its module: opens rom.nds and shows its first map (cl_dsmap.c); qfalse (and a
  * message) if it cannot */

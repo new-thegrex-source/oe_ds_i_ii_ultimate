@@ -65,6 +65,7 @@ void trap_PipeWrite(const char *text);
 void trap_HwTexture(const oeHwTexture_t *desc, const void *pixels, const unsigned char *mask, const unsigned short *palette);
 void trap_HwScene(const oeHwScene_t *scene, const oeHwQuad_t *quads, const short *flatTiles, const unsigned short *screen);
 int trap_HwFreeView(int *view);
+int trap_FreePose(int enabled, int reset);
 int trap_FreeMove(oeFreeMove_t *move);
 void trap_Exec(const char *text);
 int trap_ResImage(int resId, unsigned short *px, int maxPixels, int *info);
@@ -85,6 +86,7 @@ int trap_RpgLeaf(const unsigned char *leaf, int size, const oeRpgTile_t *tiles,
 
 /* the port's rows in the games' Options menus (oe_options.c) */
 int Options_count(void);
+int Options_bobFirstPerson(void);
 void Options_row(int i, char *label, int labelSize, char *value, int valueSize);
 void Options_videoPage(int active);
 int Options_select(int i);							/* 1: refresh value, 2: video page, 3: rebuild rows */

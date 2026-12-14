@@ -173,7 +173,6 @@ void Player_buyItem(void *a, int type, int sub, int cost, int amount)
 	Sound_play(app->sndSys, 0xd, 0, 3, -1);
 	Player_give(app->player, 4, 0, -cost, 0);
 	Player_give(app->player, type, sub, amount, 0);
-	Dlc01_AlePurchased(type, sub);
 
 	if (type == 1) {
 		app->player->boughtWeapons |= arm_bit(sub);
@@ -342,7 +341,7 @@ int Player_useItem(Player *pl, int idx, int a, int b)
 /* A weapon is selectable if owned and it either needs no ammo or has some. */
 static int weaponUsable(Player *player, int w)
 {
-	WeaponInfo *wi = OE2_PLAYER_WEAPON(w);
+	WeaponInfo *wi = &g_app->combat->weapons[w];
 
 	if ((player->weapons & (arm_bit(w))) == 0)
 		return 0;
@@ -529,7 +528,7 @@ int Player_fireWeapon(Player *player, Entity *target, int x, int y)
 	}
 
 	weapon = player->ce.weapon;
-	wi = OE2_PLAYER_WEAPON(weapon);
+	wi = &g_app->combat->weapons[weapon];
 	if (wi->ammoType != 0) {
 		int have = player->ammo[wi->ammoType];
 		int left;
@@ -543,7 +542,7 @@ int Player_fireWeapon(Player *player, Entity *target, int x, int y)
 		/* the original adds the remaining count, not the amount used */
 		app->statAmmoUsed[wi->ammoType] += left;
 	}
-	app->statShotsByWeapon[OE2_WEAPON_STATS(player->ce.weapon)]++;
+	app->statShotsByWeapon[player->ce.weapon]++;
 
 	if (player->lastTarget != target) {
 		player->lastTarget = target;

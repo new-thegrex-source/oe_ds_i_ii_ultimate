@@ -1,14 +1,5 @@
 #include "Common.hlsl"
 
-struct ShadowHitInfo
-{
-	bool isHit;
-	float4 vertinfo;
-	uint vertexBase;
-	uint instance;
-	float2 baryUV;
-};
-
 struct sceneLightInfo_t
 {
 	float4 origin_radius;
@@ -17,18 +8,7 @@ struct sceneLightInfo_t
 	float4 light_color2;
 };
 
-// #DXR Extra: Perspective Camera
-cbuffer CameraParams :
-register( b0 )
-{
-	float4 timeViewOrg;
-	float4 skyInfo;
-	float4 fogInfo;
-	float4 id4Lighting;
-	float4x4 projection;
-	float4x4 viewI;
-	float4x4 projectionI;
-}
+#include "CameraParams.hlsli"
 
 // *INDENT-OFF*
 StructuredBuffer<STriVertex> BTriVertex : register( t0 );
@@ -37,6 +17,8 @@ StructuredBuffer<SInstanceProperties> BInstanceProperties : register( t2 );
 RaytracingAccelerationStructure SceneBVH : register( t3 );
 StructuredBuffer<sceneLightInfo_t> lightInfo : register( t4 );
 Texture2D<float4> MegaTextureNormal : register( t5 );
+#include "FurCoverage.hlsli"
+#include "SkyVisibility.hlsli"
 // *INDENT-ON*
 
 float3 QuakeCoords( float3 xyz )
@@ -180,6 +162,42 @@ ShadowHitInfo TraceId4Visibility(float3 origin, float3 direction, float distance
 	return hit;
 }
 
+bool Id4Blocked(float3 origin, float3 direction, float distance)
+{
+    RayDesc ray = {origin, .01, direction, distance};
+    ShadowHitInfo hit = (ShadowHitInfo)0;
+    hit.isHit = true;
+    TraceRay(SceneBVH, RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
+        RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, 0x80, 1, 0, 1, ray, hit);
+    return hit.isHit;
+}
+
+float3 Id4DirectSpecular(float3 n, float3 l, float3 eye, float nl, float nv,
+    float alpha2, float3 f0, float stoneScale, bool fur, float3 fiberDirection, float3 linearAlbedo)
+{
+    float3 h = (l + eye) * rsqrt(max(dot(l + eye, l + eye), 1e-6));
+    if (fur && dot(fiberDirection, fiberDirection) > 0.5) {
+        float th = dot(fiberDirection, h);
+        float fiberLobe = pow(saturate(1.0 - th * th), 10.0);
+        float rim = pow(1.0 - nv, 2.0);
+        return lerp(0.06, 0.28, rim) * fiberLobe * sqrt(linearAlbedo);
+    }
+    float nh = saturate(dot(n, h)), vh = saturate(dot(eye, h));
+    float d = 1.0 + nh * nh * (alpha2 - 1.0);
+    float visibility = 0.5 / max(0.001, nl * sqrt(alpha2 + (1 - alpha2) * nv * nv) +
+        nv * sqrt(alpha2 + (1 - alpha2) * nl * nl));
+    return visibility * alpha2 / (d * d) * (f0 + (1.0 - f0) * pow(1.0 - vh, 5.0)) * stoneScale;
+}
+
+// The original game shares tree texels across green, violet and autumn palettes.
+float3 ForestColor(float3 rgb, int zone)
+{
+    if (!zone) return rgb;
+    float foliage = smoothstep(.0, .13, rgb.g - min(rgb.r, rgb.b)) * smoothstep(-.04, .045, rgb.g-rgb.r);
+    float3 pigment = zone == 1 ? float3(.97,.36,1.22) : float3(1.24,.72,.24);
+    return lerp(rgb, pigment * rgb.g + rgb.b * .14, foliage);
+}
+
 // Estimate outgoing diffuse radiance at the secondary hit. Evaluate the
 // strongest incident lamp and check the segment back to it for occlusion.
 float3 Id4DiffuseBounce(ShadowHitInfo hit, float3 incoming)
@@ -192,7 +210,7 @@ float3 Id4DiffuseBounce(ShadowHitInfo hit, float3 incoming)
     float3 origin = hit.vertinfo.xyz + n*0.5;
     float best = 0, bestDistance = 0;
     float3 energy = 0, direction = 0;
-    for (int i=0; i<120; ++i) {
+    for (int i=0; i<(int)sceneLightCount; ++i) {
         float radius = lightInfo[i].origin_radius.w;
         float3 delta = lightInfo[i].origin_radius.xyz-origin;
         float d2 = dot(delta,delta);
@@ -209,10 +227,10 @@ float3 Id4DiffuseBounce(ShadowHitInfo hit, float3 incoming)
         }
     }
     if (best<=0) return 0;
-    if (TraceId4Visibility(origin,direction,bestDistance-0.01).isHit) return 0;
+    if (Id4Blocked(origin,direction,bestDistance-0.01)) return 0;
     float2 uv = a.st.xy + hit.baryUV.x*(b.st.xy-a.st.xy) + hit.baryUV.y*(c.st.xy-a.st.xy);
     float3 albedo = MegaTexture.Load(int3(a.vtinfo.xy+frac(uv)*a.vtinfo.zw,0)).rgb;
-    return energy*pow(saturate(albedo),2.2);
+    return energy*pow(saturate(ForestColor(albedo, BInstanceProperties[hit.instance].forestPalette)),2.2);
 }
 
 // Cosine hemisphere and distance weighting adapted from neuralDOOM
@@ -232,7 +250,7 @@ float Id4AmbientVisibility(float3 position, float3 normal, uint sampleCount, boo
 		float phi = i * 2.39996323;
 		const float3 origin = position + normal * 0.5;
 		const float3 direction = tangent * (r * cos(phi)) + bitangent * (r * sin(phi)) + normal * sqrt(1 - r * r);
-		ShadowHitInfo hit = TraceId4Visibility(origin, direction, 192.0);
+		ShadowHitInfo hit = TraceId4Visibility(origin, direction, sampleBounce ? 192.0 : radius);
 		if (hit.isHit) {
             if (sampleBounce) indirect += Id4DiffuseBounce(hit,direction) / sampleCount;
             blocked += 1.0 - saturate(length(hit.vertinfo.xyz - origin) / radius);
@@ -465,6 +483,39 @@ float2 Id4ParallaxUV(STriVertex a, STriVertex b, STriVertex c, float2 uv, float3
     return uv+span;
 }
 
+// Interpolate inside a repeating atlas subimage without bleeding from neighbouring materials.
+float4 Id4ViewTexture(float4 tile, float2 uv)
+{
+    const int2 size = int2(tile.zw);
+    const float2 texel = frac(uv) * tile.zw - 0.5;
+    const int2 a = (int2(floor(texel)) + size) % size;
+    const int2 b = (a + 1) % size;
+    const int2 base = int2(tile.xy);
+    const float2 f = frac(texel);
+    return lerp(lerp(MegaTexture.Load(int3(base + a, 0)), MegaTexture.Load(int3(base + int2(b.x,a.y), 0)), f.x),
+                lerp(MegaTexture.Load(int3(base + int2(a.x,b.y), 0)), MegaTexture.Load(int3(base + b, 0)), f.x), f.y);
+}
+
+#include "SkyCube.hlsli"
+
+// Low-frequency clumps and short fibres in the undercoat share the V flow of
+// the normal map. The larger tufts at the silhouette are separate geometry.
+float CoatHash(uint2 cell)
+{
+    uint h = cell.x * 1597334677u ^ cell.y * 3812015801u;
+    h = (h ^ (h >> 16)) * 2246822519u;
+    return (h >> 8) * (1.0 / 16777216.0);
+}
+
+float CoatNoise(float2 p)
+{
+    uint2 cell = (uint2)(int2)floor(p);
+    float2 f = frac(p);
+    f = f*f*(3.0-2.0*f);
+    return lerp(lerp(CoatHash(cell), CoatHash(cell+uint2(1,0)), f.x),
+                lerp(CoatHash(cell+uint2(0,1)), CoatHash(cell+uint2(1,1)), f.x), f.y);
+}
+
 [shader( "closesthit" )]
 void ClosestHit( inout HitInfo payload, Attributes attrib )
 {
@@ -483,47 +534,75 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 	float3 hitNormalMap = float3( 1, 1, 1 );
 
     STriVertex first=BTriVertex[vertId], second=BTriVertex[vertId+1], third=BTriVertex[vertId+2];
+    if (first.st.z == SkyPortalSurface) {
+        const float2 skyUV = SkyCubeUV(WorldRayDirection(), first.vtinfo.zw);
+        payload.colorAndDistance += float4(Id4ViewTexture(first.vtinfo, skyUV).rgb, 1);
+        payload.lightColor = float4(1, 1, 1, SkyPortalSurface);
+        payload.worldOrigin = float4(worldOrigin, 0);
+        payload.worldNormal = 0;
+        return;
+    }
     float2 surfaceUV=first.st.xy*barycentrics.x+second.st.xy*barycentrics.y+third.st.xy*barycentrics.z;
     const float material = id4Lighting.x != 0 ? floor(first.st.z) : first.st.z;
     const bool grass = id4Lighting.x != 0 && material == -7;
     const float finish = frac(first.st.z);
-    const bool dryFloor = finish == 0.75;
+    const bool fur = id4Lighting.x != 0 && InstanceID() != 0 && finish == 0.125;
+    const bool furCard = fur && material == -8;
+    const bool autumnFloor = finish == .8125;
+    const bool dryFloor = finish == 0.75 || autumnFloor;
     const bool bandedStone = finish == 0.875;
     const int quality = (int)id4Lighting.w;
     const uint lightSamples = quality >= 4 ? 6 : (quality >= 2 ? (uint)quality : 1);
     const uint ambientSamples = quality >= 4 ? 8 : (quality >= 2 ? (1u << (quality - 1)) : (uint)quality);
     const int parallaxLayers = quality == 4 ? 40 : (quality == 3 ? 24 : (quality == 2 ? 12 : 0));
     if (id4Lighting.x != 0 && parallaxLayers > 0 && (material == -5 || material == -6))
-        surfaceUV = Id4ParallaxUV(first, second, third, surfaceUV, WorldRayDirection(),
-            parallaxLayers, bandedStone ? 0.8 : 2.0);
+        surfaceUV = Id4ParallaxUV(first, second, third, surfaceUV, ObjectRayDirection(),
+            parallaxLayers, fur ? 0.003 : (InstanceID() != 0 ? 0.025 : (bandedStone ? 0.8 : 2.0)));
     float2 wrappedUV=frac(surfaceUV);
-    hitColor=first.vtinfo.x!=-1 ? MegaTexture.Load(int3(first.vtinfo.xy+wrappedUV*first.vtinfo.zw,0)).rgb : float3(wrappedUV,0);
+    const bool viewWeapon = payload.worldNormal.w >= ViewModelRay && InstanceID() != 0;
+    if (viewWeapon && all(first.vtinfo.zw > 0) && first.vtinfo.x != -1)
+        hitColor = Id4ViewTexture(first.vtinfo, wrappedUV).rgb;
+    else
+        hitColor=first.vtinfo.x!=-1 ? MegaTexture.Load(int3(first.vtinfo.xy+wrappedUV*first.vtinfo.zw,0)).rgb : float3(wrappedUV,0);
     if (grass) {
         const float bladeHeight = dot(float3(first.tangent.y, second.tangent.y, third.tangent.y), barycentrics);
-        const float3 bladeColor = lerp(float3(0.17, 0.43, 0.11), float3(0.38, 0.51, 0.15), first.tangent.x);
-        hitColor = bladeColor * lerp(0.50, 1.0, bladeHeight) * lerp(0.70, 1.22, hitColor.r);
+        const float3 bladeColor = lerp(float3(.12,.34,.075), float3(.46,.51,.155), first.tangent.x);
+        const float3 stalk = lerp(bladeColor * float3(.37,.32,.24), bladeColor, smoothstep(0,.84,bladeHeight));
+        hitColor = (stalk + float3(.09,.08,.025)*bladeHeight*bladeHeight) * lerp(.75,1.18,hitColor.r);
     }
 
+    int zone = autumnFloor || (grass && first.tangent.z > 0) ? 2 : BInstanceProperties[InstanceID()].forestPalette;
+    hitColor = ForestColor(hitColor, zone);
     const bool hasMaterialMaps = id4Lighting.x != 0 && all(first.materialTile.zw > 0);
-    float alpha2 = finish == 0.25 ? 0.11 : (bandedStone ? 0.36 : (finish == 0.50 ? 0.16 : 0.24));
+    float alpha2 = furCard ? 0.52 : (finish == 0.25 ? 0.11 : (bandedStone ? 0.36 : (finish == 0.50 ? 0.16 : 0.24)));
     float metalness = 0;
-    float3 specularF0 = 0.04;
+    float3 specularF0 = furCard ? 0.018 : 0.04;
     float ambientOcclusion = 1;
-    const float3 linearAlbedo = pow(saturate(hitColor), 2.2);
     if (hasMaterialMaps) {
         const int2 texel = int2(first.materialTile.xy) +
             min(int2(wrappedUV * first.materialTile.zw), int2(first.materialTile.zw) - 1);
-        const float4 maps = MegaTexture.Load(int3(texel, 0));
+        const float4 maps = viewWeapon ? Id4ViewTexture(first.materialTile, wrappedUV) : MegaTexture.Load(int3(texel, 0));
         const float roughness = clamp(maps.r, 0.30, 1.0);
         const float alpha = roughness * roughness;
         alpha2 = alpha * alpha;
         metalness = maps.g;
         // Specular intensity scales the dielectric F0 and the metal's reflectance.
         // Keep the weathered metal's tint while allowing for the dark baked diffuse.
-        const float3 metalTint = lerp(1.0, hitColor / max(0.05, max(hitColor.r, max(hitColor.g, hitColor.b))), 0.35);
+        const float3 metalTint = viewWeapon ? lerp(float3(0.06, 0.08, 0.17), 1.0, hitColor) :
+            lerp(1.0, hitColor / max(0.05, max(hitColor.r, max(hitColor.g, hitColor.b))), 0.35);
         specularF0 = lerp(maps.b * 0.16, metalTint * lerp(0.35, 0.75, maps.b), metalness);
         ambientOcclusion = maps.a;
     }
+    float coatGrain = 0;
+    if (fur && !furCard) {
+        float2 p = wrappedUV * first.vtinfo.zw;
+        p.x += 6.5 * sin(p.y*.022 + p.x*.028) + 2.1 * sin(p.y*.066 - p.x*.013);
+        float locks = CoatNoise(p*float2(.18,.024));
+        float fibres = CoatNoise(p*float2(.43,.071) + float2(37,13));
+        coatGrain = (1.30*(locks-.5) + .70*(fibres-.5)) * smoothstep(.08,.30,alpha2);
+        hitColor *= 1.0 + .28*coatGrain;
+    }
+    const float3 linearAlbedo = pow(saturate(hitColor), 2.2);
 
 	float3 vnormal = float3( 0, 0, 0 );
 	for( int i = 0; i < 3; i++ )
@@ -562,7 +641,7 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
         vnormal = mul(vnormal, (float3x3)WorldToObject3x4());
         if (dot(vnormal, vnormal) <= 1e-8)
             vnormal = geometricNormal;
-        else if (dot(vnormal, geometricNormal) < 0)
+        else if (!furCard && dot(vnormal, geometricNormal) < 0)
             vnormal = -vnormal;
     }
     float3 normal = normalize( vnormal );
@@ -577,22 +656,36 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 	float3 binormal = normalize( vbinormal );
 
     float3 shadingNormal = normal;
+    float3 fiberDirection = 0;
+    if (furCard) {
+        // The card is two-sided. Its vertex normals follow the coat underneath,
+        // while increasing texture V runs along the groom from root to tip.
+        float2 ab = second.st.xy - first.st.xy, ac = third.st.xy - first.st.xy;
+        float3 strand = mul((float3x3)ObjectToWorld3x4(),
+            (third.vertex-first.vertex)*ab.x - (second.vertex-first.vertex)*ac.x);
+        fiberDirection = strand * rsqrt(max(dot(strand,strand), 1e-12));
+    }
     if (grass)
         shadingNormal = normalize(float3(normal.xy * 0.43, abs(normal.z) * 0.43 + 0.57));
     if (material == -4 || material == -5) {
         STriVertex a=BTriVertex[vertId], b=BTriVertex[vertId+1], c=BTriVertex[vertId+2];
         float2 uv=wrappedUV;
-        float3 n=MegaTexture.Load(int3(a.tangent.xy + uv*a.tangent.zw,0)).rgb*2-1;
+        const float3 encoded = viewWeapon ? Id4ViewTexture(a.tangent, uv).rgb : MegaTexture.Load(int3(a.tangent.xy + uv*a.tangent.zw,0)).rgb;
+        float3 n=encoded*2-1;
         n.xy *= bandedStone ? 0.38 : 0.70; // Preserve joints without exaggerating fine stone grain.
+        n.x += coatGrain * .30;
         float2 ab=b.st.xy-a.st.xy, ac=c.st.xy-a.st.xy;
         float det=ab.x*ac.y-ab.y*ac.x;
         if (abs(det)>1e-8) {
-            float3 t=((b.vertex-a.vertex)*ac.y-(c.vertex-a.vertex)*ab.y)/det;
+            float3 abWorld=mul((float3x3)ObjectToWorld3x4(), b.vertex-a.vertex);
+            float3 acWorld=mul((float3x3)ObjectToWorld3x4(), c.vertex-a.vertex);
+            float3 t=(abWorld*ac.y-acWorld*ab.y)/det;
             t-=normal*dot(t,normal);
             if (dot(t,t)>1e-8 && dot(n,n)>1e-8) {
                 t=normalize(t);
                 float3 bitangent=cross(normal,t);
-                float3 dv=((c.vertex-a.vertex)*ab.x-(b.vertex-a.vertex)*ac.x)/det;
+                float3 dv=(acWorld*ab.x-abWorld*ac.x)/det;
+                fiberDirection=bitangent*sign(dot(bitangent,dv)); // groom follows the V direction
                 shadingNormal=normalize(t*n.x+bitangent*sign(dot(bitangent,dv))*n.y+normal*n.z);
             }
         }
@@ -601,9 +694,29 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 	float spec_contrib = 0.0;
 	float emissive = 1;
 	float3 spec_lit = 0;
-	if( BTriVertex[vertId + 0].st.z != 2 && BTriVertex[vertId + 0].st.z != 3 )
+	if (material == -9) {
+		ndotl = id4Lighting.x != 0 ? 2.8 : 1.0;
+	}
+	else if( BTriVertex[vertId + 0].st.z != 2 && BTriVertex[vertId + 0].st.z != 3 )
 	{
-		for( int i = 0; i < 120; i++ )
+        const float3 eye = -normalize(WorldRayDirection());
+        const float nv = max(0.001, dot(shadingNormal, eye));
+        const float stoneScale = bandedStone && !hasMaterialMaps ? 0.30 : 1.0;
+        if (skyLightColor.w > 0) {
+            const float3 l = skyLightDirection.xyz;
+            const float3 face = modelHit ? geometricNormal : normal;
+            float nl = saturate(dot(shadingNormal, l));
+            if (!grass && !furCard) nl *= smoothstep(0.0, 0.12, dot(face, l));
+            if (nl > 0) {
+                const float vis = Id4SkyVisibility(worldOrigin + face * 0.015, skyLightDirection, quality);
+                const float3 direct = skyLightColor.rgb * (skyLightColor.w * nl * vis);
+                ndotl += direct;
+                if (!dryFloor && !grass)
+                    spec_lit += direct * Id4DirectSpecular(shadingNormal, l, eye, nl, nv, alpha2, specularF0,
+                        stoneScale, fur, fiberDirection, linearAlbedo);
+            }
+        }
+		for( int i = 0; i < (int)sceneLightCount; i++ )
 		{
 			if( lightInfo[i].origin_radius.w == 0 )
 			{
@@ -622,10 +735,11 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
                     float separation = dot(toLight,normal);
                     if (!modelHit && !bandedStone && id4Lighting.z == 0 && abs(normal.z)<0.1 && abs(separation)<6)
                         toLight += normal*(8-separation);
-					const float distance = length(toLight);
 					const float radius = lightInfo[i].origin_radius.w;
-					if (distance <= 0.02 || distance >= radius)
+					const float d2 = dot(toLight,toLight);
+					if (d2 <= .0004 || d2 >= radius*radius || dot(toLight,shadingNormal) < -4)
 						continue;
+                    const float distance = sqrt(d2);
 					// Sample a small luminous disk facing the receiver. Fixed quadrature
                     // keeps stationary penumbrae stable without a history buffer.
                     const float3 axis = toLight / distance;
@@ -633,8 +747,6 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
                     const float emitterRadius = min(4.0, radius * 0.025);
                     const float3 u = normalize(cross(axis, basis)) * emitterRadius;
                     const float3 v = cross(axis, u);
-                    const float3 eye = -WorldRayDirection();
-                    const float nv = max(0.001, dot(shadingNormal, eye));
                     const float range = distance / radius;
                     const float cutoff = saturate(1.0 - range*range*range*range);
                     // Legacy light power is calibrated per 64-unit game tile.
@@ -651,24 +763,15 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
                         if (len <= 0.03) continue;
                         float3 l = path / len;
                         float nl = saturate(dot(shadingNormal,l));
-                        if (modelHit && !grass)
+                        if (modelHit && !grass && !furCard)
                             nl *= smoothstep(0.0, 0.12, dot(geometricNormal, l));
                         if (nl <= 0) continue;
-                        if (TraceId4Visibility(origin,l,len-0.02).isHit) continue;
+                        if (Id4Blocked(origin,l,len-0.02)) continue;
                         ndotl += energy * nl;
                         // Dry floors retain diffuse lamp lighting without a specular lobe.
                         if (dryFloor || grass) continue;
-                        // GGX with distinct finishes for finished wood and worked masonry.
-                        float3 h = (l+eye) * rsqrt(max(dot(l+eye,l+eye),1e-6));
-                        float nh = saturate(dot(shadingNormal,h));
-                        float vh = saturate(dot(eye,h));
-                        float d = 1.0 + nh*nh*(alpha2-1.0);
-                        float visibility = 0.5 / max(0.001,
-                            nl*sqrt(alpha2+(1-alpha2)*nv*nv) +
-                            nv*sqrt(alpha2+(1-alpha2)*nl*nl));
-                        const float3 fresnel = specularF0 + (1.0 - specularF0) * pow(1.0 - vh, 5.0);
-                        spec_lit += energy * nl * visibility * alpha2 / (d*d) *
-                            fresnel * (bandedStone && !hasMaterialMaps ? 0.30 : 1.0);
+                        spec_lit += energy * nl * Id4DirectSpecular(shadingNormal, l, eye, nl, nv, alpha2,
+                            specularF0, stoneScale, fur, fiberDirection, linearAlbedo);
                     }
                     continue;
 				}
@@ -824,6 +927,27 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 
     if (id4Lighting.x != 0) {
         float3 linearColor = linearAlbedo * ndotl * (1.0 - 0.88 * metalness) + spec_lit;
+        if (viewWeapon && (hasMaterialMaps || furCard)) {
+            // A roughness-filtered ceiling reflection supplies broad highlights between punctual lights.
+            const float3 eye = -normalize(WorldRayDirection());
+            const float3 reflection = reflect(-eye, shadingNormal);
+            const float sky = saturate(reflection.z * 0.5 + 0.5);
+            const float3 side = mul((float3x3)viewI, float3(1, 0, 0));
+            const float3 opening = normalize(0.65 * eye - 0.55 * side + float3(0, 0, 0.85));
+            const float rough = sqrt(sqrt(alpha2));
+            const float width = lerp(0.1, 0.44, rough);
+            const float band = (reflection.z - 0.47) / width;
+            const float ceiling = (0.25 + 0.75 * saturate(dot(reflection, opening))) * exp2(-band * band);
+            const float highlight = pow(saturate(dot(reflection, opening)), lerp(45.0, 5.0, rough));
+            const float irradiance = 0.12 + 0.46 * saturate(dot(shadingNormal, opening));
+            const float radiance = 0.055 + 0.44 * sky * sky + (1.0 - rough) * (2.6 * ceiling + 3.2 * highlight);
+            const float ambientScale = id4Lighting.y > 0 ? id4Lighting.y : 1.0;
+            linearColor += (linearAlbedo * (1.0 - metalness) * irradiance +
+                specularF0 * radiance) * ambientOcclusion * ambientScale;
+            if (fur)
+                linearColor += 0.085 * sqrt(linearAlbedo) * pow(1.0-saturate(dot(shadingNormal,eye)),3.0) *
+                    ambientOcclusion * ambientScale;
+        }
         float luminance = dot(linearColor,float3(0.2126,0.7152,0.0722));
         hitColor = pow(saturate(linearColor / (1.0 + luminance)),1.0/2.2);
         ndotl = 1.0;
@@ -831,7 +955,7 @@ void ClosestHit( inout HitInfo payload, Attributes attrib )
 	payload.colorAndDistance += float4( hitColor, 1.0 ); //float4(hitColor * ndotl * debug, RayTCurrent());
 	payload.lightColor += float4( ndotl, material );
 	payload.worldOrigin.xyz = worldOrigin.xyz;
-	payload.worldOrigin.w = spec_contrib;
+	payload.worldOrigin.w = furCard && viewWeapon ? FurCoverage(first,second,third,surfaceUV) : spec_contrib;
 
 	payload.worldNormal.x = normal.x;
 	payload.worldNormal.y = normal.y;

@@ -97,8 +97,7 @@ void Combat_start(Combat *combat, Entity *attacker, Entity *target, int tx, int 
 	}
 
 	combat->f20 = 0x30;
-	combat->weapon = combat->attacker ? &combat->weapons[combat->weaponId] :
-		OE2_PLAYER_WEAPON(combat->weaponId);
+	combat->weapon = &combat->weapons[combat->weaponId];
 	combat->state = 0;
 	combat->timer = 0;
 	combat->nextShotTime = 0;
@@ -133,7 +132,7 @@ void Combat_calcTargetDist(Combat *combat)
 int Combat_targetInWeaponRange(Combat *combat, Entity *entity)
 {
 	Player *player = g_app->player;
-	WeaponInfo *wp = OE2_PLAYER_WEAPON(player->ce.weapon);
+	WeaponInfo *wp = &combat->weapons[player->ce.weapon];
 	int dist = Combat_WorldDistToTileDist(combat, Entity_distSqFrom(entity, player->ce.x, player->ce.y));
 	int maxRange = wp->rangeMax;
 
@@ -216,8 +215,8 @@ static void playerShot(Combat *combat)
 			if (combat->shotDamage > 0 && combat->hit) {
 				app->statDamageBySubtype[combat->target->def->eSubType] += combat->shotDamage;
 				app->statDamageDealt += combat->shotDamage;
-				app->statDamageByWeapon[OE2_WEAPON_STATS(combat->weaponId)] += combat->shotDamage;
-				app->statHitsByWeapon[OE2_WEAPON_STATS(combat->weaponId)]++;
+				app->statDamageByWeapon[combat->weaponId] += combat->shotDamage;
+				app->statHitsByWeapon[combat->weaponId]++;
 				if (combat->shotDamage > app->statBiggestHit)
 					app->statBiggestHit = combat->shotDamage;
 				if (player->equippedRing == 5 && (Random_nextInt(&app->random) & 0xff) < 0x80)
@@ -226,7 +225,7 @@ static void playerShot(Combat *combat)
 			}
 		}
 		if (!counted)
-			app->statMissesByWeapon[OE2_WEAPON_STATS(combat->weaponId)]++;
+			app->statMissesByWeapon[combat->weaponId]++;
 	} else {
 		combat->hitType = Combat_targetInWeaponRange(combat, combat->target);
 		int lo = Combat_getWeaponDamage(&combat->weapon->dmgMin, player->ce.weapon);
@@ -1221,7 +1220,6 @@ void Combat_finishPlayerAttack(Combat *combat)
 {
 	Applet *app = g_app;
 	Player *player = app->player;
-	Dlc01_BreathSplash(combat);
 
 	if (combat->targetType == 3)
 		setSpriteFrame(entSprite(combat->target), 3);

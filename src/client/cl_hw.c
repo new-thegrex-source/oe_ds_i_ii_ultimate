@@ -22,9 +22,11 @@ version.
 // exactly what the game's own renderer drew there.
 
 #include "client.h"
+#include "cl_oe2models.h"
 #include "../oe/oe_local.h"
 #include "../oe/oe_ds_sprite_fit.h"
 #include "../qcommon/qfiles.h"
+#include "../renderer/tr_oe_wallmesh.h"
 #include "../renderer/tr_oe_raster.h"
 #include "../sdl/sdl_gamepad.h"
 #include <math.h>
@@ -54,12 +56,16 @@ typedef struct {
 	qboolean relief;
 	qboolean pbr;
 	qhandle_t pbrShader;
+	char wallImage[MAX_QPATH];
+	int wallGeneration;
+	qhandle_t wallModel;
 	int				uploaded;		// renderer and texture generations it was uploaded for
 	qhandle_t		shaders[4];		// per oeHwBlend_t
 	int				shaderGen;
 } hwTexture_t;
 
 static hwTexture_t	hwTextures[OE_HW_MAX_TEXTURES];
+static int wallGeneration=1;
 static int			rendererGen = 1;	// bumped by every renderer start (images and shaders are gone)
 static int			textureGen = 1;		// bumped when the textures must be uploaded again (filter)
 static int			filterUsed = -1;
@@ -365,16 +371,18 @@ static qhandle_t CL_HwShader( int id, int blend, qboolean rayWorld ) {
 		t->pbrShader = 0;
 		t->shaderGen = rendererGen;
 	}
+	const char *zoneTag = rayWorld && (t->desc.source >> 24) == OE_HWSRC_SPRITE &&
+		((t->desc.source & 0xffffff) == 235 || (t->desc.source & 0xffffff) == 236) ? "/tree" : "";
 	if ( rayWorld && t->pbr && blend == OE_HWB_OPAQUE ) {
 		if ( !t->pbrShader ) {
-			t->pbrShader = re.RegisterShaderText( va( "*oetex/%d/pbr/%d", id, blend ),
+			t->pbrShader = re.RegisterShaderText( va( "*oetex/%d/pbr%s/%d", id, zoneTag, blend ),
 				va( "{ cull none nopicmip { clampMap *oetex/%d/pbr %s } }", id, stages[blend] ) );
 		}
 		if ( t->pbrShader ) return t->pbrShader;
 	}
 	if ( !t->shaders[blend] ) {
 		// the image name is that of the texture; a shader name per blend mode
-		t->shaders[blend] = re.RegisterShaderText( va( "*oetex/%d%s/%d", id, t->relief && blend == OE_HWB_OPAQUE ? "/relief" : "", blend ),
+		t->shaders[blend] = re.RegisterShaderText( va( "*oetex/%d%s%s/%d", id, t->relief && blend == OE_HWB_OPAQUE ? "/relief" : "", zoneTag, blend ),
 			va( "{ cull none nopicmip { %s *oetex/%d %s } }",
 				( t->desc.flags & OE_HWTEX_REPEAT ) ? "map" : "clampMap", id, stages[blend] ) );
 	}
@@ -424,7 +432,24 @@ static int gpuPendingCount,gpuShownCount,gpuQueuedTotal,gpuPresentedTotal,gpuFal
 static qboolean gpuSpriteBlocked;
 static int gpuSpriteEpoch=1;
 static cvar_t *oe_gpuWeapons;
+static cvar_t *oe_wandModel;
+static cvar_t *oe_staffModel;
+static cvar_t *oe_bobModel;
+static oeHdSprite_t weaponPending, weaponShown;
+static struct {
+    int lastTime, lastMoveTime;
+    float x, y, travel, phaseDistance, walk, attack;
+    float swingSide;
+    int bobFrom, bobTo, bobChangeTime;
+    qboolean swingReady, swingStartLeft, wasSwinging, wasStepping;
+} weaponMotion;
+static void CL_HwAddViewWeapon(refdef_t *rd);
+static void CL_HwAddLantern(refdef_t *rd);
+static float lanternRaise, lanternSide;
+static qboolean lanternSubmitted;
 void CL_HwDiscardSprites(void) {
+    weaponPending.drawW = weaponShown.drawW = 0;
+    memset(&weaponMotion, 0, sizeof(weaponMotion));
     gpuPendingCount=gpuShownCount=0;gpuSpriteBlocked=qfalse;gpuSpriteEpoch++;
 }
 void CL_HwSpriteBarrier(void) {
@@ -527,11 +552,32 @@ void CL_HwPrepareSprites(const unsigned short *screen,int width,int height,int p
     }
     gpuShownCount=gpuPendingCount;gpuPresentedTotal+=gpuShownCount;
     memcpy(gpuShown,gpuPending,(size_t)gpuShownCount*sizeof(*gpuShown));
+    if (!weaponPending.drawW || (weaponPending.source >> 24) != (weaponShown.source >> 24))
+        memset(&weaponMotion, 0, sizeof(weaponMotion));
+    weaponShown = weaponPending;
+    weaponPending.drawW = 0;
     gpuPendingCount=0;gpuSpriteBlocked=qfalse;
 }
 static void CL_HwGpuStats_f(void) {
+    const char *name;
     if(Cmd_Argc()>1 && !Q_stricmp(Cmd_Argv(1),"reset")){gpuQueuedTotal=gpuPresentedTotal=gpuFallbackTotal=0;return;}
     Com_Printf("GPU weapon stats: queued %d, presented %d, CPU fallback %d\n",gpuQueuedTotal,gpuPresentedTotal,gpuFallbackTotal);
+    if ((weaponShown.source >> 24) == OE_HWSRC_BOB_HELD || (weaponShown.source >> 24) == OE_HWSRC_BOB_CRAWL) {
+        Com_Printf("Bob MD3: %s, frames %d/%d, travel %.1f\n",
+                   !weaponShown.drawW ? "hidden" : (weaponShown.source >> 24) == OE_HWSRC_BOB_CRAWL ? "crawl" : "held",
+                   weaponMotion.bobFrom, weaponMotion.bobTo, weaponMotion.travel);
+        return;
+    }
+    switch (weaponShown.source>>24) {
+        case OE_HWSRC_DAGGER_VIEW: name="Dagger";break;
+        case OE_HWSRC_BLADE_VIEW: name="Black blade";break;
+        case OE_HWSRC_HANDS_VIEW: name="Spell hands";break;
+        case OE_HWSRC_STAFF_VIEW: name="Staff";break;
+        default: name="Wand";break;
+    }
+    Com_Printf("%s MD3: %s, travel %.1f, walk %.2f, attack %.2f, swing side %.2f\n",name,
+        weaponShown.drawW ? "shown" : "hidden", weaponMotion.travel, weaponMotion.walk, weaponMotion.attack,
+        weaponMotion.swingSide);
 }
 static void CL_HwDrawGpuSprites(float x,float y,float dw,float dh,int width,int height) {
     int i;const oeHwScene_t *s=&hwShown.scene;
@@ -554,6 +600,9 @@ static void CL_HwDrawGpuSprites(float x,float y,float dw,float dh,int width,int 
 
 static void CL_HwGameStopped( void );
 static float CL_HwViewPitch( void );
+static float CL_FreeEyeOffset( void );
+int CL_FreePose( int enabled, int reset );
+static void CL_HwResetActorMotion(void);
 
 qboolean CL_HwAvailable( void ) {
 	int w, h;
@@ -563,6 +612,8 @@ qboolean CL_HwAvailable( void ) {
 
 void CL_HwReset( void ) {
 	int i;
+	CL_HwResetActorMotion();
+	CL_FreePose( 0, 1 );
     CL_HwDiscardSprites();
 	for ( i = 0; i < OE_HW_MAX_TEXTURES; i++ ) {
 		if ( hwTextures[i].desc.id ) {
@@ -576,19 +627,17 @@ void CL_HwReset( void ) {
 	CL_HwGameStopped();
 }
 
-static void CL_HwCopyFrame( hwFrame_t *dst, const hwFrame_t *src ) {
-	int n = src->scene.rect[2] * src->scene.rect[3];
+static void CL_HwPresentFrame( hwFrame_t *dst, hwFrame_t *src ) {
+	unsigned short *oldSnapshot = dst->snapshot;
+	int oldSize = dst->snapshotSize;
 	dst->scene = src->scene;
 	Com_Memcpy( dst->quads, src->quads, src->scene.numQuads * sizeof( oeHwQuad_t ) );
 	Com_Memcpy( dst->tiles, src->tiles, sizeof( dst->tiles ) );
-	if ( dst->snapshotSize < n ) {
-		if ( dst->snapshot ) {
-			free( dst->snapshot );
-		}
-		dst->snapshot = calloc( n, sizeof( unsigned short ) );	// (malloc: at the window's size it outgrows the zone)
-		dst->snapshotSize = n;
-	}
-	Com_Memcpy( dst->snapshot, src->snapshot, n * sizeof( unsigned short ) );
+	/* Hand off the captured view and recycle the previous buffer next tick. */
+	dst->snapshot = src->snapshot;
+	dst->snapshotSize = src->snapshotSize;
+	src->snapshot = oldSnapshot;
+	src->snapshotSize = oldSize;
 	dst->valid = src->valid;
 }
 
@@ -621,19 +670,31 @@ void CL_HwScene( const oeHwScene_t *scene, const oeHwQuad_t *quads, const short 
 	hwPending.valid = qtrue;
 }
 
-void CL_HwScreen( const unsigned short *px, int w, int h, int pitch ) {
+void CL_HwScreen( const unsigned short *px, int w, int h, int pitch, qboolean unchanged ) {
 	int tw, th,profileStart=Sys_Milliseconds();
 	const oeHwScene_t *s;
 
 	if ( !CL_HwAvailable() ) {
+		hwOverlayValid = qfalse;
 		return;
 	}
+	/* Transparency depends on both the final pixels and the underlying view.
+	 * Only reuse the overlay if both inputs match. Always submit the new scene. */
+	unchanged = unchanged && hwOverlayValid && w == hwOverlayW && h == hwOverlayH &&
+	            hwPending.valid == hwShown.valid;
 	// the 3D view described since the last frame belongs to this one
 	if ( hwPending.valid ) {
-		CL_HwCopyFrame( &hwShown, &hwPending );
+		const int *rect = hwPending.scene.rect;
+		unchanged = unchanged && !memcmp(rect, hwShown.scene.rect, sizeof(hwShown.scene.rect)) &&
+		           !memcmp(hwPending.snapshot, hwShown.snapshot, (size_t)rect[2]*rect[3]*sizeof(unsigned short));
+		CL_HwPresentFrame( &hwShown, &hwPending );
 		hwPending.valid = qfalse;
 	} else {
 		hwShown.valid = qfalse;
+	}
+	if ( unchanged ) {
+		OE_RenderMetric(1,Sys_Milliseconds()-profileStart);
+		return;
 	}
 
 	// the game's screen with the untouched 3D view made transparent
@@ -730,6 +791,158 @@ static qboolean CL_HwRpgFullWindow( void ) {
 static float CL_HwViewYaw(float base);
 static vec3_t q3GameOffset;
 static qboolean q3CustomPlayover;
+#define OE_ORC_DIR "models/monsters/oe2_orc/"
+#define OE_ORC_MODEL OE_ORC_DIR "rank0/orc.md3"
+
+static const char *const orcJoints[] = {
+    "body", "head", "arm_r", "hand_r", "arm_l", "hand_l", "thigh_r", "boot_r",
+    "thigh_l", "boot_l", "axe", "bow", "string_a", "string_b"
+};
+static struct {
+    int generation;
+    qboolean ready, dxr;
+    qhandle_t model, part[ARRAY_LEN(orcJoints)];
+} orcRanks[3];
+typedef struct {
+    int time, lastMove, changed, source, pose;
+    float x, y, travel, yaw;
+    qboolean valid;
+} hwActorMotion_t;
+static hwActorMotion_t orcMotion[800];
+
+static void CL_HwResetActorMotion(void) {
+    Com_Memset(orcMotion, 0, sizeof(orcMotion));
+    CL_OE2ResetMotion();
+}
+
+static qboolean CL_HwRegisterOrc(int rank, qboolean dxr) {
+    int i;
+    if (orcRanks[rank].generation == rendererGen && orcRanks[rank].dxr == dxr)
+        return orcRanks[rank].ready;
+    orcRanks[rank].generation = rendererGen;
+    orcRanks[rank].dxr = dxr;
+    orcRanks[rank].model = re.RegisterModel(dxr ? OE_ORC_DIR "rig.md3" : va(OE_ORC_DIR "rank%d/orc.md3", rank));
+    orcRanks[rank].ready = orcRanks[rank].model != 0;
+    if (dxr && orcRanks[rank].ready) {
+        for (i = 0; i < ARRAY_LEN(orcJoints); i++) {
+            orcRanks[rank].part[i] = re.RegisterModel(va(OE_ORC_DIR "rank%d/%s.md3", rank, orcJoints[i]));
+            if (!orcRanks[rank].part[i]) orcRanks[rank].ready = qfalse;
+        }
+    }
+    return orcRanks[rank].ready;
+}
+
+/* Rigid MD3 skin pieces share their DXR acceleration structures between actors and poses. */
+void CL_HwTaggedEntity(const refEntity_t *root, const orientation_t *pose, qhandle_t model) {
+    refEntity_t part = *root;
+    int j, k;
+    part.hModel = model;
+    for (j = 0; j < 3; j++) {
+        VectorMA(part.origin, pose->origin[j], root->axis[j], part.origin);
+        VectorClear(part.axis[j]);
+        for (k = 0; k < 3; k++) VectorMA(part.axis[j], pose->axis[j][k], root->axis[k], part.axis[j]);
+    }
+    VectorCopy(part.origin, part.oldorigin);
+    re.AddRefEntityToScene(&part);
+}
+
+/* OE2 texels 49..56 are the active combat poses shared by the three orc ranks.
+ * The monster slot, rather than its position or texture, identifies its motion. */
+static qboolean CL_HwAddOrc(refEntity_t *ent, int flags, int texel, float scale, qboolean customWorld) {
+    static const int keyframes[] = {0, 10, 11, 12, 13, 14, 16, 0};
+    const int slot = (flags >> OE_HW_ACTOR_SLOT_SHIFT) & 1023;
+    const int rank = (flags >> OE_HW_ACTOR_RANK_SHIFT) & 3;
+    const int facing = (flags >> OE_HW_ACTOR_FACING_SHIFT) & 7;
+    const qboolean dxr = Cvar_VariableIntegerValue("r_dx12RTXActive") != 0;
+    const int now = cls.realtime;
+    float x = ent->origin[0], y = ent->origin[1];
+    float yaw = atan2f(-hwShown.scene.viewY / 65536.f - y, hwShown.scene.viewX / 65536.f - x);
+    int from, to, i;
+    float fraction;
+    hwActorMotion_t *m;
+    if (!(flags & OE_HW_ACTOR) || slot >= ARRAY_LEN(orcMotion) || rank >= ARRAY_LEN(orcRanks) ||
+        texel < 49 || texel > 56 || !CL_HwRegisterOrc(rank, dxr)) return qfalse;
+    m = &orcMotion[slot];
+    if (!m->valid || now < m->time || (m->source == 55 && texel != 55)) {
+        Com_Memset(m, 0, sizeof(*m));
+        m->valid = qtrue;
+        m->source = texel;
+        m->changed = now - 500;
+        m->pose = keyframes[texel-49];
+        m->yaw = yaw;
+    } else {
+        float distance = hypotf(x - m->x, y - m->y);
+        if (now - m->time < 350 && distance > .05f && distance <= 65.f) {
+            m->travel += distance;
+            m->lastMove = now;
+        }
+        if (texel != m->source) {
+            m->changed = (texel == 55 && now - m->time > 400) ? now - 400 : now;
+            m->source = texel;
+        }
+    }
+    m->x = x; m->y = y; m->time = now;
+    if (texel == 56 && facing >= 1 && facing <= 4) {
+        static const float sleepingYaw[] = {0, 90, -90, 0, 180};
+        yaw = DEG2RAD(sleepingYaw[facing]);
+    } else if (texel == 56) yaw += (float)M_PI;
+    if (texel != 55) m->yaw = yaw;
+    if (texel == 55) {
+        int elapsed = now - m->changed;
+        from = elapsed < 150 ? m->pose : 15;
+        to = elapsed < 150 ? 15 : 16;
+        fraction = Com_Clamp(0, 1, elapsed < 150 ? elapsed / 150.f : (elapsed - 150) / 220.f);
+    } else if (texel == 49 || texel == 56) {
+        if (m->lastMove && now - m->lastMove < 160) {
+            float phase = fmodf(m->travel / 46.f, 1.f) * 8.f;
+            int step = (int)phase;
+            from = 2 + step; to = 2 + (step + 1) % 8; fraction = phase - step;
+        } else {
+            float breath = (now % 2400) / 2400.f + slot * .173f;
+            from = 0; to = 1; fraction = .5f - .5f * cosf(2.f * (float)M_PI * breath);
+        }
+        m->pose = fraction < .5f ? from : to;
+    } else {
+        from = m->pose; to = keyframes[texel-49];
+        fraction = Com_Clamp(0, 1, (now - m->changed) / (texel == 50 || texel == 52 ? 140.f : 90.f));
+        if (fraction >= 1) m->pose = to;
+    }
+    VectorSet(ent->axis[0], scale*cosf(m->yaw), scale*sinf(m->yaw), 0);
+    VectorSet(ent->axis[1], -ent->axis[0][1], ent->axis[0][0], 0);
+    VectorSet(ent->axis[2], 0, 0, scale);
+    if (customWorld) VectorAdd(ent->origin, q3GameOffset, ent->origin);
+    VectorCopy(ent->origin, ent->oldorigin);
+    Com_Memset(ent->shaderRGBA, 255, sizeof(ent->shaderRGBA));
+    if (!dxr) {
+        ent->hModel = orcRanks[rank].model;
+        ent->oldframe = from; ent->frame = to; ent->backlerp = 1.f - fraction;
+        re.AddRefEntityToScene(ent);
+    } else {
+        for (i = 0; i < ARRAY_LEN(orcJoints); i++) {
+            orientation_t tag;
+            if (re.LerpTag(&tag, orcRanks[rank].model, from, to, fraction, orcJoints[i]))
+                CL_HwTaggedEntity(ent, &tag, orcRanks[rank].part[i]);
+        }
+    }
+    return qtrue;
+}
+
+static qhandle_t CL_HwPreloadSpriteModel(const char *path) {
+    oe2ModelId_t id=CL_OE2ModelByPath(path);
+    if (id!=HD_NONE) {
+        if (id==HD_RAT) {CL_OE2RegisterModel(HD_RAT_MID);CL_OE2RegisterModel(HD_RAT_BLUE);}
+        if (id==HD_DWARF) CL_OE2RegisterModel(HD_DWARF_GREEN);
+        if (id==HD_CHEST) CL_OE2RegisterModel(HD_MIMIC);
+        return CL_OE2RegisterModel(id);
+    }
+    if (!Q_stricmp(path, OE_ORC_MODEL) && Cvar_VariableIntegerValue("r_dx12RTXActive")) {
+        int rank;
+        for (rank = 0; rank < ARRAY_LEN(orcRanks); rank++) CL_HwRegisterOrc(rank, qtrue);
+        return orcRanks[0].model;
+    }
+    return re.RegisterModel(path);
+}
+
 static qboolean CL_HwAddSpriteModel(const oeHwQuad_t *quad, const hwTexture_t *texture,
                                   const vec3_t viewForward, qboolean customWorld) {
     const char *path;
@@ -738,13 +951,18 @@ static qboolean CL_HwAddSpriteModel(const oeHwQuad_t *quad, const hwTexture_t *t
     vec3_t left, right, top, horizontal;
     float spanS, spanT, height, planarWidth, modelScale;
     qboolean dsFit;
+    qboolean isOrc;
+    oe2ModelId_t hd;
 
     const int blend = quad->blend & ~OE_HW_BLEND_FLAGS;
     if (blend != OE_HWB_OPAQUE && blend != OE_HWB_ALPHA)
         return qfalse;
     path = OE_SpriteModelOverride(texture->desc.source);
-    if (!path || (blend == OE_HWB_ALPHA && !strstr(path, "/ds_")))
+    if (!path) return qfalse;
+    hd=CL_OE2ModelByPath(path);
+    if (blend == OE_HWB_ALPHA && !(hd>=HD_RAIDER && hd<=HD_SKELETON) && !strstr(path, "/ds_"))
         return qfalse;
+    isOrc = !Q_stricmp(path, OE_ORC_MODEL);
     dsFit = strstr(path, "/ds_") && strstr(path, "_fit.md3") ? qtrue : qfalse;
     spanS = (quad->st[1][0] - quad->st[0][0]) / 65536.0f;
     spanT = (quad->st[3][1] - quad->st[0][1]) / 65536.0f;
@@ -759,8 +977,8 @@ static qboolean CL_HwAddSpriteModel(const oeHwQuad_t *quad, const hwTexture_t *t
     if (planarWidth < 0.01f || height <= 0)
         return qfalse;
 
-    model = re.RegisterModel(path);
-    if (!model) return qfalse;
+    model = isOrc || hd!=HD_NONE ? 0 : re.RegisterModel(path);
+    if (!isOrc && hd==HD_NONE && !model) return qfalse;
     Com_Memset(&ent,0,sizeof(ent));
     ent.reType = RT_MODEL;
     ent.hModel = model;
@@ -778,6 +996,21 @@ static qboolean CL_HwAddSpriteModel(const oeHwQuad_t *quad, const hwTexture_t *t
         VectorSet(ent.axis[1], -ent.axis[0][1], ent.axis[0][0], 0);
     }
     ent.origin[2] = left[2] + (quad->st[3][1] / 65536.0f - 1.0f) * height;
+    if (hd!=HD_NONE) {
+        vec3_t viewer,front;
+        VectorSet(viewer,hwShown.scene.viewX/65536.f,-hwShown.scene.viewY/65536.f,0);
+        VectorSet(front,horizontal[1],-horizontal[0],0);
+        if (DotProduct(front,viewForward)>0) VectorInverse(front);
+        VectorNormalize(front);
+        ent.origin[2]=left[2];
+        return CL_OE2WorldModel(hd,&ent,quad->blend,texture->desc.source&0xffffff,modelScale,
+                                viewer,front,customWorld?q3GameOffset:NULL);
+    }
+    if (isOrc) {
+        /* Native bitshapes span the full vertical box even when a pose flips its UVs. */
+        ent.origin[2] = left[2];
+        return CL_HwAddOrc(&ent, quad->blend, texture->desc.source & 0xffffff, modelScale, customWorld);
+    }
     if (dsFit) {
         const oeDsSpriteRect_t *rect = &texture->spriteBounds;
         const oeDsSpriteFacing_t facing = OE_DsSpriteFacing(path);
@@ -824,16 +1057,96 @@ static qboolean CL_HwAddSpriteModel(const oeHwQuad_t *quad, const hwTexture_t *t
     return qtrue;
 }
 
+static void CL_HwPreloadWall(const char *image) {
+    char path[MAX_QPATH];
+    if (OE_WallModelPath(image,path) && FS_ReadFile(path,NULL)>0) re.RegisterModel(path);
+}
+
+static qboolean CL_HwAddWallModel(const oeHwQuad_t *q,hwTexture_t *texture,int fade,qboolean customWorld) {
+    const char *image=OE_TexelOverride(texture->desc.source);
+    char path[MAX_QPATH],stem[MAX_QPATH];
+    float s0,s1,t0,t1,smin,smax,tmin,tmax;
+    vec3_t top,right,bottom,du,dv,eye,normal;
+    refEntity_t ent={0};
+    int sx,sy,count=0;
+    struct { int x,y; qhandle_t model; } tiles[64];
+    if (!image) return qfalse;
+    if (texture->wallGeneration!=wallGeneration || Q_stricmp(image,texture->wallImage)) {
+        Q_strncpyz(texture->wallImage,image,sizeof(texture->wallImage));
+        texture->wallGeneration=wallGeneration;
+        texture->wallModel=OE_WallModelPath(image,path) && FS_ReadFile(path,NULL)>0 ? re.RegisterModel(path) : 0;
+    }
+    if (!texture->wallModel || !OE_WallModelPath(image,path)) return qfalse;
+    COM_StripExtension(path,stem,sizeof(stem));
+    s0=q->st[0][0]/65536.f;s1=q->st[1][0]/65536.f;
+    t0=q->st[0][1]/65536.f;t1=q->st[3][1]/65536.f;
+    if (fabsf(s1-s0)<.0001f || fabsf(t1-t0)<.0001f) return qfalse;
+    smin=fminf(s0,s1);smax=fmaxf(s0,s1);tmin=fminf(t0,t1);tmax=fmaxf(t0,t1);
+    if ((ceilf(smax)-floorf(smin))*(ceilf(tmax)-floorf(tmin))>ARRAY_LEN(tiles)) return qfalse;
+    CL_HwPoint(q->xyz[0],top);CL_HwPoint(q->xyz[1],right);CL_HwPoint(q->xyz[3],bottom);
+    VectorSubtract(right,top,du);VectorScale(du,1.f/(s1-s0),du);
+    VectorSubtract(bottom,top,dv);VectorScale(dv,1.f/(t1-t0),dv);
+    CrossProduct(du,dv,normal);
+    if (VectorNormalize(normal)<.0001f) return qfalse;
+    VectorSet(eye,hwShown.scene.viewX/65536.f-top[0],-hwShown.scene.viewY/65536.f-top[1],0);
+    if (DotProduct(normal,eye)<0) VectorInverse(normal);
+    ent.reType=RT_MODEL;ent.nonNormalizedAxes=qtrue;
+    VectorScale(normal,VectorLength(dv)/64.f,ent.axis[0]);
+    VectorScale(du,1.f/64,ent.axis[1]);VectorScale(dv,-1.f/64,ent.axis[2]);
+    ent.shaderRGBA[0]=ent.shaderRGBA[1]=ent.shaderRGBA[2]=(byte)fade;ent.shaderRGBA[3]=255;
+    // Collect the whole line before submitting so a failed section can fall back atomically.
+    for (sy=(int)floorf(tmin);sy<(int)ceilf(tmax);sy++) for (sx=(int)floorf(smin);sx<(int)ceilf(smax);sx++) {
+        int u0=(int)lroundf(64*fmaxf(0,smin-sx)),u1=(int)lroundf(64*fminf(1,smax-sx));
+        int v0=(int)lroundf(64*fmaxf(0,tmin-sy)),v1=(int)lroundf(64*fminf(1,tmax-sy));
+        qhandle_t model=texture->wallModel;
+        if (u0 || v0 || u1!=64 || v1!=64) {
+            char section[MAX_QPATH];
+            if (strlen(stem)+14>sizeof(section)) return qfalse;
+            Com_sprintf(section,sizeof(section),"%s~%02x%02x%02x%02x.md3",stem,u0,v0,u1,v1);
+            model=re.RegisterModel(section);
+            if (!model) return qfalse;
+        }
+        tiles[count].x=sx;tiles[count].y=sy;tiles[count++].model=model;
+    }
+    for (sx=0;sx<count;sx++) {
+        VectorMA(top,tiles[sx].x-s0,du,ent.origin);
+        VectorMA(ent.origin,tiles[sx].y+1-t0,dv,ent.origin);
+        if (customWorld) VectorAdd(ent.origin,q3GameOffset,ent.origin);
+        ent.hModel=tiles[sx].model;
+        re.AddRefEntityToScene(&ent);
+    }
+    return count>0;
+}
+
+/* The DXR world and its projected sprites do not share a raster depth buffer.
+ * Hw_wall emits top-left, top-right, bottom-right, bottom-left. Keep the
+ * original box for MD3 placement and crop only the submitted sprite quad. */
+static qboolean CL_HwClipSpriteFloor(polyVert_t v[4], float floorZ) {
+    int i;
+    if (v[0].xyz[2] <= floorZ) return qfalse;
+    for (i = 0; i < 2; ++i) {
+        polyVert_t *bottom = &v[3-i];
+        if (bottom->xyz[2] < floorZ) {
+            const float t = (floorZ - bottom->xyz[2]) / (v[i].xyz[2] - bottom->xyz[2]);
+            bottom->st[1] += t * (v[i].st[1] - bottom->st[1]);
+            bottom->xyz[2] = floorZ;
+        }
+    }
+    return qtrue;
+}
+
 static void CL_HwAddScene( vec3_t axis[3], qboolean spritesOnly ) {
 	const oeHwScene_t *s = &hwShown.scene;
 	polyVert_t	v[4];
 	int			i, k, fade;
 	qboolean	remasteredLighting = Cvar_VariableIntegerValue( "r_oe_remasteredlighting" ) ? qtrue : qfalse;
 	const qboolean customWorld = spritesOnly && q3CustomPlayover;
+    const qboolean clipFloor = !Q_stricmp(Cvar_VariableString("fs_game"), "oe2");
     qboolean converted;
     qboolean modelOverrides;
-    qboolean spriteModels = Cvar_VariableIntegerValue("oe_replaceSpritesWithModels") &&
-        (spritesOnly || !Cvar_VariableIntegerValue("r_dx12RTXActive"));
+    qboolean supportsModels = spritesOnly || !Cvar_VariableIntegerValue("r_dx12RTXActive");
+    int lastModelQuad = -2;
+    qboolean spriteModels = Cvar_VariableIntegerValue("oe_replaceSpritesWithModels") && supportsModels;
 
 	re.ClearScene();
 	if ( CL_DsModuleMapActive() ) {
@@ -848,14 +1161,32 @@ static void CL_HwAddScene( vec3_t axis[3], qboolean spritesOnly ) {
 	for ( i = 0; i < s->numQuads; i++ ) {
 		const oeHwQuad_t *q = &hwShown.quads[i];
 		if (spritesOnly && !(q->blend & OE_HW_DYNAMIC_GEOMETRY) && (q->tex<=0 || q->tex>=OE_HW_MAX_TEXTURES || ((hwTextures[q->tex].desc.source>>24)&255)!=OE_HWSRC_SPRITE)) continue;
+        if (spritesOnly && (q->blend & OE_HW_CAMPFIRE) && Cvar_VariableIntegerValue("r_dx12RTXActive")) {
+            refEntity_t fire = {0};
+            fire.reType = RT_OE_CAMPFIRE;
+            fire.origin[0] = (short)(q->alpha & 0xffff);
+            fire.origin[1] = -(short)((unsigned)q->alpha >> 16);
+            fire.origin[2] = q->xyz[3][2] / 65536.f;
+            if (customWorld) VectorAdd(fire.origin, q3GameOffset, fire.origin);
+            fire.radius = (q->xyz[0][2] - q->xyz[3][2]) / (65536.f * 64.f);
+            re.AddRefEntityToScene(&fire);
+            continue;
+        }
 		if (spriteModels && q->tex > 0 && q->tex < OE_HW_MAX_TEXTURES &&
-			CL_HwAddSpriteModel(q, &hwTextures[q->tex], axis[0], customWorld))
-			continue;
+			CL_HwAddSpriteModel(q, &hwTextures[q->tex], axis[0], customWorld)) {
+            lastModelQuad = i;
+            continue;
+        }
+        if (spritesOnly && (q->blend & OE_HW_BRAZIER_GLOW) && lastModelQuad == i-1)
+            continue;
 		if ( modelOverrides && !customWorld && q->tex > 0 && q->tex < OE_HW_MAX_TEXTURES &&
 			CL_DsModelOverrideQuad( hwTextures[q->tex].desc.source, q, axis, fade ) ) continue;
         if(converted && q->tex>0 && q->tex<OE_HW_MAX_TEXTURES &&
            ((hwTextures[q->tex].desc.source>>24)&255)==OE_HWSRC_WALL && CL_BrewDsStaticQuad(q,hwTextures[q->tex].desc.source))continue;
         int blend = q->blend & ~OE_HW_BLEND_FLAGS;
+        if (supportsModels && blend==OE_HWB_OPAQUE && q->tex>0 && q->tex<OE_HW_MAX_TEXTURES &&
+            ((hwTextures[q->tex].desc.source>>24)&255)==OE_HWSRC_WALL &&
+            CL_HwAddWallModel(q,&hwTextures[q->tex],fade,customWorld)) continue;
 		qhandle_t sh = CL_HwShader( q->tex, blend, spritesOnly );
 		int alpha = blend == OE_HWB_ALPHA || blend == OE_HWB_ADD ? q->alpha : 255;
 		if ( !sh ) {
@@ -871,6 +1202,10 @@ static void CL_HwAddScene( vec3_t axis[3], qboolean spritesOnly ) {
 			else
 				CL_HwColor( &v[k], blend == OE_HWB_MULTIPLY ? 255 : fade, alpha );
 		}
+        if (clipFloor && q->tex > 0 && q->tex < OE_HW_MAX_TEXTURES &&
+            (hwTextures[q->tex].desc.source >> 24) == OE_HWSRC_SPRITE &&
+            !CL_HwClipSpriteFloor(v, s->floorZ / 65536.f + (customWorld ? q3GameOffset[2] : 0)))
+            continue;
 		re.AddPolyToScene( sh, 4, v, 1 );
 	}
 
@@ -922,7 +1257,7 @@ static void CL_HwDrawScene( float sx, float sy, float scale ) {
 	}
 	rd.vieworg[0] = s->viewX / 65536.0f;
 	rd.vieworg[1] = -s->viewY / 65536.0f;
-	rd.vieworg[2] = s->viewZ / 65536.0f;
+	rd.vieworg[2] = s->viewZ / 65536.0f + CL_FreeEyeOffset();
 	CL_HwViewAxis( CL_HwViewYaw(s->angle * (360.0f / 1024.0f)), CL_HwViewPitch(), rd.viewaxis );
 	{
 		static int traceFrames;
@@ -935,6 +1270,8 @@ static void CL_HwDrawScene( float sx, float sy, float scale ) {
 	if ( CL_HwRpgFullWindow() ) {
 		rd.rdflags |= RDF_OE_RPGSCENE;
 	}
+	CL_HwAddViewWeapon(&rd);
+	CL_HwAddLantern(&rd);
 	re.RenderScene( &rd );
 }
 
@@ -980,6 +1317,399 @@ static char		q3MapName[MAX_QPATH];		// loaded into the renderer
 static qboolean	q3AutoPlayover;
 static qboolean	q3ManualWorld;
 static int		q3AutoFormats = -1;
+
+#define OE_WAND_MODEL "models/weapons/oe2_wand/view.md3"
+#define OE_STAFF_MODEL "models/weapons/oe2_staff/view.md3"
+#define OE_BOB_DIR "models/players/bob/"
+
+/* The ray renderer instances static meshes. Each joint shares one BLAS across every
+ * pose. OpenGL can interpolate the same vertices directly from the complete MD3. */
+static const char *const bobJoints[] = {
+    "body", "head", "eyes", "arm_l", "hand_l", "arm_r", "hand_r",
+    "thigh_l", "foot_l", "thigh_r", "foot_r", "tail0", "tail1", "tail2", "tail3", "tail4",
+    "pad_hand_l", "pad_hand_r", "pad_foot_l", "pad_foot_r",
+    "tail5", "tail6", "tail7", "tail8"
+};
+/* Classic MD3 stores at most 16 attachment tags per frame. The paws and the tip
+ * of the tail share a second tag table with the same animation timebase. */
+#define BOB_PRIMARY_TAGS 16
+static struct {
+    int generation;
+    qboolean ready, dxr;
+    qhandle_t model, feet, hands, part[ARRAY_LEN(bobJoints)];
+} bobModels;
+
+static qboolean CL_HwRegisterBob(void) {
+    const qboolean dxr = Cvar_VariableIntegerValue("r_dx12RTXActive") != 0;
+    orientation_t bind;
+    int i;
+    if (bobModels.generation == rendererGen && bobModels.dxr == dxr)
+        return bobModels.ready;
+    bobModels.generation = rendererGen;
+    bobModels.dxr = dxr;
+    bobModels.model = re.RegisterModel(dxr ? OE_BOB_DIR "rig.md3" : OE_BOB_DIR "bob.md3");
+    bobModels.hands = re.RegisterModel(OE_BOB_DIR "palms.md3");
+    bobModels.ready = bobModels.model && bobModels.hands &&
+        re.LerpTag(&bind, bobModels.model, 0, 0, 0, "body");
+    if (dxr && bobModels.ready) {
+        bobModels.feet = re.RegisterModel(OE_BOB_DIR "feet.md3");
+        if (!bobModels.feet) bobModels.ready = qfalse;
+        for (i = 0; i < ARRAY_LEN(bobJoints); ++i) {
+            bobModels.part[i] = re.RegisterModel(va(OE_BOB_DIR "parts/%s.md3", bobJoints[i]));
+            if (!bobModels.part[i]) bobModels.ready = qfalse;
+        }
+    }
+    return bobModels.ready;
+}
+
+qboolean CL_HwQueueViewWeapon(const oeHdSprite_t *cmd) {
+    orientation_t bind;
+    qhandle_t model;
+    const qboolean staff = (cmd->source >> 24) == OE_HWSRC_STAFF_VIEW;
+    const int kind = cmd->source >> 24;
+    const qboolean bob = kind == OE_HWSRC_BOB_HELD || kind == OE_HWSRC_BOB_CRAWL;
+    const cvar_t *enabled = bob ? oe_bobModel : staff ? oe_staffModel : oe_wandModel;
+    const qboolean extra = kind >= OE_HWSRC_DAGGER_VIEW && kind <= OE_HWSRC_HANDS_VIEW;
+    if (!(extra ? Cvar_VariableIntegerValue("oe_replaceSpritesWithModels") : enabled && enabled->integer) || !CL_HwAvailable() || !hwPending.valid ||
+        Q_stricmp(Cvar_VariableString("fs_game"), "oe2") || cmd->drawW <= 0 ||
+        cmd->width != hwPending.scene.rect[2] || cmd->height != hwPending.scene.rect[3])
+        return qfalse;
+    if (Cvar_VariableIntegerValue("r_dx12RTXActive") && (q3Mode != Q3_PLAYOVER || !q3MapName[0]))
+        return qfalse;
+    if (bob) {
+        if (!CL_HwRegisterBob()) return qfalse;
+    } else if (extra) {
+        if (!CL_OE2RegisterModel((oe2ModelId_t)(HD_DAGGER+kind-OE_HWSRC_DAGGER_VIEW))) return qfalse;
+        if (kind==OE_HWSRC_HANDS_VIEW && ((cmd->source>>8)&4) &&
+            !CL_OE2RegisterModel((oe2ModelId_t)(HD_ORB_RED+((cmd->source>>8)&3)))) return qfalse;
+    } else if (staff && CL_OE2RegisterModel(HD_STAFF)) {
+        weaponPending = *cmd;
+        return qtrue;
+    } else {
+        model = re.RegisterModel(staff ? OE_STAFF_MODEL : OE_WAND_MODEL);
+        if (!model || !re.LerpTag(&bind, model, 0, 0, 0, "tag_pose")) return qfalse;
+    }
+    weaponPending = *cmd;
+    return qtrue;
+}
+
+static void CL_HwSubmitBob(const refEntity_t *ent, int effects) {
+    if (!bobModels.dxr && (effects & (OE_VIEW_HURT | OE_VIEW_INVISIBLE))) {
+        refEntity_t overlay = *ent;
+        const qboolean hurt = (effects & OE_VIEW_HURT) != 0;
+        if (!(effects & OE_VIEW_INVISIBLE)) re.AddRefEntityToScene(ent);
+        overlay.customShader = re.RegisterShader("models/weapons/oe2_wand/status");
+        overlay.shaderRGBA[1] = hurt ? 24 : 222;
+        overlay.shaderRGBA[2] = hurt ? 12 : 195;
+        overlay.shaderRGBA[3] = (effects & OE_VIEW_INVISIBLE) ? 88 : 72;
+        re.AddRefEntityToScene(&overlay);
+    } else re.AddRefEntityToScene(ent);
+}
+
+static void CL_HwAddBob(refdef_t *rd, const oeHdSprite_t *cmd) {
+    const qboolean crawl = (cmd->source >> 24) == OE_HWSRC_BOB_CRAWL;
+    const int effects = (cmd->source >> 16) & 255;
+    const int now = cls.realtime;
+    const float x = hwShown.scene.viewX / 65536.f, y = hwShown.scene.viewY / 65536.f;
+    const float distance = 26.f;
+    const float halfW = distance * tanf(DEG2RAD(rd->fov_x) * .5f);
+    const float halfH = distance * tanf(DEG2RAD(rd->fov_y) * .5f);
+    const float scale = 2.f * halfH * cmd->drawH / (32.f * cmd->height);
+    const float side = halfW * (1.f - 2.f * (cmd->x + .5f * cmd->drawW) / cmd->width);
+    const float up = halfH * (1.f - 2.f * (cmd->y + (crawl ? .79f : .83f) * cmd->drawH) / cmd->height);
+    float frac;
+    int i;
+    refEntity_t root = {0};
+    if (!CL_HwRegisterBob()) return;
+    if (crawl) {
+        const qboolean stepping = (effects & OE_VIEW_STEPPING) != 0;
+        const float delta = hypotf(x - weaponMotion.x, y - weaponMotion.y);
+        const int dt = now - weaponMotion.lastTime;
+        if (weaponMotion.lastTime && dt >= 0 && dt < 300 && delta < 90.f &&
+            (stepping || weaponMotion.wasStepping) && delta > .01f) {
+            weaponMotion.travel += delta;
+            weaponMotion.lastMoveTime = now;
+        }
+        weaponMotion.x = x;
+        weaponMotion.y = y;
+        weaponMotion.wasStepping = stepping;
+        /* Ease the game's tile steps over the intervening display frames. */
+        weaponMotion.phaseDistance += (weaponMotion.travel - weaponMotion.phaseDistance) *
+            (1.f - expf(-18.f * Com_Clamp(0.f, .12f, dt * .001f)));
+        const float phase = fmodf(weaponMotion.phaseDistance / 40.f, 1.f) * 16.f;
+        const int key = (int)phase;
+        if (weaponMotion.lastMoveTime && now - weaponMotion.lastMoveTime < 190) {
+            weaponMotion.bobFrom = 6 + key;
+            weaponMotion.bobTo = 6 + (key + 1) % 16;
+            frac = phase - key;
+        } else {
+            weaponMotion.bobFrom = weaponMotion.lastMoveTime ? 6 + key : 5;
+            weaponMotion.bobTo = 5;
+            frac = Com_Clamp(0.f, 1.f, (now - weaponMotion.lastMoveTime - 190) / 140.f);
+        }
+    } else {
+        const int pose = (int)Com_Clamp(0, 4, (cmd->source & 255) - 1);
+        if (!weaponMotion.lastTime || pose != weaponMotion.bobTo) {
+            weaponMotion.bobFrom = weaponMotion.lastTime ? weaponMotion.bobTo : pose;
+            weaponMotion.bobTo = pose;
+            weaponMotion.bobChangeTime = now;
+        }
+        frac = Com_Clamp(0.f, 1.f, (now - weaponMotion.bobChangeTime) / 110.f);
+    }
+    weaponMotion.lastTime = now;
+    root.reType = RT_MODEL;
+    root.renderfx = RF_FIRST_PERSON | RF_DEPTHHACK | RF_NOSHADOW | RF_MINLIGHT;
+    root.nonNormalizedAxes = qtrue;
+    memset(root.shaderRGBA, 255, sizeof(root.shaderRGBA));
+    VectorMA(rd->vieworg, distance, rd->viewaxis[0], root.origin);
+    VectorMA(root.origin, side, rd->viewaxis[1], root.origin);
+    VectorMA(root.origin, up, rd->viewaxis[2], root.origin);
+    VectorCopy(root.origin, root.oldorigin);
+    for (i = 0; i < 3; ++i)
+        VectorScale(rd->viewaxis[i], (!crawl && i < 2) ? -scale : scale, root.axis[i]);
+    if (crawl) {
+        /* Looking down on the familiar's back keeps both forefeet and tail in view. */
+        const float a = DEG2RAD(23.f);
+        VectorScale(rd->viewaxis[0], scale*cosf(a), root.axis[0]);
+        VectorMA(root.axis[0], scale*sinf(a), rd->viewaxis[2], root.axis[0]);
+        VectorScale(rd->viewaxis[2], scale*cosf(a), root.axis[2]);
+        VectorMA(root.axis[2], -scale*sinf(a), rd->viewaxis[0], root.axis[2]);
+    }
+    if (effects & OE_VIEW_HURT) rd->rdflags |= RDF_OE_WAND_HURT;
+    if (effects & OE_VIEW_INVISIBLE) rd->rdflags |= RDF_OE_WAND_INVISIBLE;
+    if (!crawl) {
+        root.hModel = bobModels.hands;
+        CL_HwSubmitBob(&root, effects);
+    }
+    if (!bobModels.dxr) {
+        root.hModel = bobModels.model;
+        root.oldframe = weaponMotion.bobFrom;
+        root.frame = weaponMotion.bobTo;
+        root.backlerp = 1.f - frac;
+        CL_HwSubmitBob(&root, effects);
+        return;
+    }
+    for (i = 0; i < ARRAY_LEN(bobJoints); ++i) {
+        orientation_t pose;
+        if (!re.LerpTag(&pose, i < BOB_PRIMARY_TAGS ? bobModels.model : bobModels.feet,
+                        weaponMotion.bobFrom, weaponMotion.bobTo, frac, bobJoints[i]))
+            continue;
+        CL_HwTaggedEntity(&root, &pose, bobModels.part[i]);
+    }
+}
+
+/* Place an authored 64-unit sprite canvas in the same frustum as the original overlay.
+ * The models face the eye: X and Y both reverse, preserving triangle winding. */
+static void CL_HwViewRoot(const refdef_t *rd, float center, float bottom, float size,
+                          float aspect, refEntity_t *root) {
+    const float distance=25.f, sy=distance*tanf(DEG2RAD(rd->fov_y)*.5f);
+    const float sx=distance*tanf(DEG2RAD(rd->fov_x)*.5f);
+    const float scale=2.f*sy*size/64.f;
+    VectorMA(rd->vieworg,distance,rd->viewaxis[0],root->origin);
+    VectorMA(root->origin,(1.f-2.f*center)*sx,rd->viewaxis[1],root->origin);
+    VectorMA(root->origin,(1.f-2.f*bottom)*sy,rd->viewaxis[2],root->origin);
+    VectorScale(rd->viewaxis[0],-scale,root->axis[0]);
+    VectorScale(rd->viewaxis[1],-scale*aspect,root->axis[1]);
+    VectorScale(rd->viewaxis[2],scale,root->axis[2]);
+    root->reType=RT_MODEL;root->nonNormalizedAxes=qtrue;
+    root->renderfx=RF_FIRST_PERSON|RF_DEPTHHACK|RF_NOSHADOW|RF_MINLIGHT;
+    VectorCopy(root->origin,root->oldorigin);Com_Memset(root->shaderRGBA,255,sizeof(root->shaderRGBA));
+}
+
+static void CL_HwArticulatedWeapon(refdef_t *rd,const oeHdSprite_t *cmd,oe2ModelId_t id) {
+    const int now=cls.realtime,effects=(cmd->source>>16)&255,pose=cmd->source&255;
+    const float dt=Com_Clamp(0,.12f,(now-weaponMotion.lastTime)*.001f);
+    float center=(cmd->x+.5f*cmd->drawW)/cmd->width, bottom=(float)(cmd->y+cmd->drawH)/cmd->height;
+    float size=(float)cmd->drawH/cmd->height, aspect=(float)cmd->drawW/cmd->width/size*
+        tanf(DEG2RAD(rd->fov_x)*.5f)/tanf(DEG2RAD(rd->fov_y)*.5f);
+    int from,to;float fraction;
+    refEntity_t ent={0};
+    const float x=hwShown.scene.viewX/65536.f,y=hwShown.scene.viewY/65536.f;
+    float distance=hypotf(x-weaponMotion.x,y-weaponMotion.y);
+    if (weaponMotion.lastTime && distance<90.f && distance>.01f &&
+        ((effects&OE_VIEW_STEPPING) || weaponMotion.wasStepping)) {
+        weaponMotion.travel+=distance;weaponMotion.lastMoveTime=now;
+    }
+    weaponMotion.x=x;weaponMotion.y=y;weaponMotion.wasStepping=(effects&OE_VIEW_STEPPING)!=0;
+    weaponMotion.walk+=( (weaponMotion.lastMoveTime && now-weaponMotion.lastMoveTime<150 ? 1.f:0.f)-weaponMotion.walk)*(1.f-expf(-12.f*dt));
+    if (id==HD_STAFF) {
+        float target=cmd->flip ? 1.f : 0.f;
+        if (!weaponMotion.swingReady) {weaponMotion.swingSide=target;weaponMotion.swingReady=qtrue;}
+        weaponMotion.swingSide+=Com_Clamp(-dt*3.2f,dt*3.2f,target-weaponMotion.swingSide);
+        center+=(1.f-2.f*center)*weaponMotion.swingSide;
+        fraction=8.f*weaponMotion.swingSide;from=(int)fraction;to=MIN(from+1,8);fraction-=from;
+        weaponMotion.attack=Com_Clamp(0,1,weaponMotion.attack+dt*(pose?8.f:-5.f));
+        bottom-=.032f*weaponMotion.attack;
+    } else {
+        if (!weaponMotion.lastTime || pose!=weaponMotion.bobTo) {
+            weaponMotion.bobFrom=weaponMotion.lastTime?weaponMotion.bobTo:pose;
+            weaponMotion.bobTo=pose;weaponMotion.bobChangeTime=now;
+        }
+        from=weaponMotion.bobFrom;to=weaponMotion.bobTo;fraction=Com_Clamp(0,1,(now-weaponMotion.bobChangeTime)/110.f);
+    }
+    weaponMotion.lastTime=now;
+    if (id==HD_BLADE && to==0 && (from==0 || fraction>=1)) {
+        static const int flames[]={0,2,3};
+        const float pulse=(now%600)/200.f;
+        int k=(int)pulse;
+        from=flames[k];to=flames[(k+1)%3];fraction=pulse-k;
+    }
+    bottom+=.008f*weaponMotion.walk*cosf(weaponMotion.travel*.094f);
+    center+=.005f*weaponMotion.walk*sinf(weaponMotion.travel*.047f);
+    CL_HwViewRoot(rd,center,bottom,size,aspect,&ent);
+    if (id==HD_STAFF && weaponMotion.attack>0) {
+        vec3_t forward;
+        float a=DEG2RAD(18.f*weaponMotion.attack);
+        VectorCopy(ent.axis[0],forward);
+        VectorScale(forward,cosf(a),ent.axis[0]);VectorMA(ent.axis[0],sinf(a),ent.axis[2],ent.axis[0]);
+        VectorScale(ent.axis[2],cosf(a),ent.axis[2]);VectorMA(ent.axis[2],-sinf(a),forward,ent.axis[2]);
+    }
+    if (effects&OE_VIEW_HURT) rd->rdflags|=RDF_OE_WAND_HURT;
+    if (effects&OE_VIEW_INVISIBLE) rd->rdflags|=RDF_OE_WAND_INVISIBLE;
+    if ((effects&(OE_VIEW_HURT|OE_VIEW_INVISIBLE)) && !Cvar_VariableIntegerValue("r_dx12RTXActive")) {
+        if (!(effects&OE_VIEW_INVISIBLE)) CL_OE2DrawPose(id,&ent,from,to,fraction);
+        ent.customShader=re.RegisterShader("models/weapons/oe2_wand/status");
+        ent.shaderRGBA[1]=(effects&OE_VIEW_HURT)?24:222;
+        ent.shaderRGBA[2]=(effects&OE_VIEW_HURT)?12:195;
+        ent.shaderRGBA[3]=(effects&OE_VIEW_INVISIBLE)?88:72;
+    }
+    CL_OE2DrawPose(id,&ent,from,to,fraction);
+    if (id==HD_HANDS && pose==0 && ((cmd->source>>8)&4) && !(effects&OE_VIEW_INVISIBLE)) {
+        refEntity_t orb=ent;
+        int variant=(cmd->source>>8)&3;
+        vec3_t glow;
+        static const vec3_t color[]={{1,.13f,.08f},{.21f,1,.13f},{.28f,.61f,1}};
+        orb.customShader=0;
+        VectorMA(orb.origin,.36f*sinf(now*.005f),orb.axis[2],orb.origin);
+        VectorCopy(orb.origin,orb.oldorigin);
+        CL_OE2DrawPose((oe2ModelId_t)(HD_ORB_RED+variant),&orb,0,0,0);
+        VectorMA(orb.origin,30.f,orb.axis[2],glow);
+        re.AddLightToScene(glow,20.f,color[variant][0]*.15f,color[variant][1]*.15f,color[variant][2]*.15f);
+    }
+}
+
+static void CL_HwAddViewWeapon(refdef_t *rd) {
+    const oeHdSprite_t *cmd = &weaponShown;
+    const qboolean staff = (cmd->source >> 24) == OE_HWSRC_STAFF_VIEW;
+    const float pivotX = staff ? 315.f / 1024.f : .525f;
+    const float pivotY = staff ? 850.f / 1024.f : .885f;
+    const float x = hwShown.scene.viewX / 65536.f, y = hwShown.scene.viewY / 65536.f;
+    const float distance = 16.f;
+    const int effects = (cmd->source >> 16) & 255;
+    const qboolean hurt = (effects & OE_VIEW_HURT) != 0;
+    const qboolean invisible = (effects & OE_VIEW_INVISIBLE) != 0;
+    float elapsed, step, walkTarget, phase, key, walkWeight, scale, side, up;
+    float sx, sy, axes[3][3];
+    int i, j, k, now = cls.realtime;
+    qboolean casting;
+    orientation_t walk, cast;
+    refEntity_t ent = {0};
+    if (!cmd->drawW || cmd->width <= 0 || cmd->height <= 0) return;
+    if (staff && CL_OE2RegisterModel(HD_STAFF)) {CL_HwArticulatedWeapon(rd,cmd,HD_STAFF);return;}
+    if ((cmd->source>>24)>=OE_HWSRC_DAGGER_VIEW && (cmd->source>>24)<=OE_HWSRC_HANDS_VIEW) {
+        CL_HwArticulatedWeapon(rd,cmd,(oe2ModelId_t)(HD_DAGGER+(cmd->source>>24)-OE_HWSRC_DAGGER_VIEW));
+        return;
+    }
+    if ((cmd->source >> 24) == OE_HWSRC_BOB_HELD || (cmd->source >> 24) == OE_HWSRC_BOB_CRAWL) {
+        CL_HwAddBob(rd, cmd);
+        return;
+    }
+    ent.hModel = re.RegisterModel(staff ? OE_STAFF_MODEL : OE_WAND_MODEL);
+    if (!ent.hModel) return;
+    step = hypotf(x-weaponMotion.x, y-weaponMotion.y);
+    elapsed = (now - weaponMotion.lastTime) * .001f;
+    if (!weaponMotion.lastTime || elapsed < 0 || elapsed > .3f || step > 96.f) {
+        memset(&weaponMotion, 0, sizeof(weaponMotion));
+        step = elapsed = 0;
+        weaponMotion.lastMoveTime = now - 1000;
+    }
+    if (staff) {
+        qboolean stepping = (effects & OE_VIEW_STEPPING) != 0;
+        if (!stepping && !weaponMotion.wasStepping) step = 0;
+        weaponMotion.wasStepping = stepping;
+    }
+    if (step > .001f) weaponMotion.lastMoveTime = now;
+    weaponMotion.x = x; weaponMotion.y = y; weaponMotion.lastTime = now;
+    weaponMotion.travel += step;
+    weaponMotion.phaseDistance += (weaponMotion.travel-weaponMotion.phaseDistance) * (1.f-expf(-14.f*elapsed));
+    walkTarget = now - weaponMotion.lastMoveTime < 115 ? 1.f : 0.f;
+    weaponMotion.walk += (walkTarget-weaponMotion.walk) * (1.f-expf(-12.f*elapsed));
+    casting = (cmd->source & 255) == 1;
+    weaponMotion.attack = Com_Clamp(0.f, 1.f, weaponMotion.attack + elapsed*(casting ? 10.f : -6.f));
+    phase = fmodf(weaponMotion.phaseDistance / 112.f, 1.f) * 16.f;
+    k = (int)phase;
+    if (!re.LerpTag(&walk, ent.hModel, 1+k, 1+(k+1)%16, phase-k, "tag_pose")) return;
+    key = casting ? 17.f+8.f*weaponMotion.attack : 33.f-8.f*weaponMotion.attack;
+    if (staff) {
+        float target, delta, maxStep;
+        if (!weaponMotion.swingReady) {
+            weaponMotion.swingSide = cmd->flip != 0;
+            weaponMotion.swingReady = qtrue;
+        }
+        /* BREW toggles the side at impact. Carry the grip through that change. */
+        if (casting && !weaponMotion.wasSwinging)
+            weaponMotion.swingStartLeft = weaponMotion.swingSide >= .5f;
+        target = casting ? !weaponMotion.swingStartLeft : cmd->flip != 0;
+        maxStep = elapsed * (casting ? 9.f : 6.f);
+        delta = target - weaponMotion.swingSide;
+        weaponMotion.swingSide += Com_Clamp(-maxStep, maxStep, delta);
+        key = target ? 17.f+8.f*weaponMotion.swingSide : 33.f-8.f*weaponMotion.swingSide;
+        weaponMotion.wasSwinging = casting;
+    }
+    k = (int)key;
+    if (!re.LerpTag(&cast, ent.hModel, k, k<33 ? k+1 : k, key-k, "tag_pose")) return;
+    walkWeight = invisible ? 0.f : (1.f-weaponMotion.attack)*weaponMotion.walk;
+
+    // Follow the scripted weapon canvas. Keep the knuckles above the rendered HUD rim.
+    sx = tanf(rd->fov_x*(float)M_PI/360.f)*distance;
+    sy = tanf(rd->fov_y*(float)M_PI/360.f)*distance;
+    side = sx*(1.f-2.f*(cmd->x + pivotX*cmd->drawW)/cmd->width);
+    up = sy*(1.f-2.f*(cmd->y + pivotY*cmd->drawH)/cmd->height);
+    scale = 2.f*sy*cmd->drawH/(32.f*cmd->height);
+    VectorMA(rd->vieworg, distance, rd->viewaxis[0], ent.origin);
+    VectorMA(ent.origin, side, rd->viewaxis[1], ent.origin);
+    VectorMA(ent.origin, up, rd->viewaxis[2], ent.origin);
+    for (i=0;i<3;i++) {
+        VectorMA(ent.origin, scale*(cast.origin[i]+walkWeight*walk.origin[i]), rd->viewaxis[i], ent.origin);
+        for (j=0;j<3;j++)
+            axes[i][j] = cast.axis[i][j] + walkWeight*(walk.axis[i][j] - (i==j));
+    }
+    for (i=0;i<3;i++) {
+        for (j=0;j<3;j++) VectorMA(ent.axis[i], axes[i][j]*scale, rd->viewaxis[j], ent.axis[i]);
+    }
+    VectorCopy(ent.origin, ent.oldorigin);
+    ent.nonNormalizedAxes = qtrue;
+    ent.reType = RT_MODEL;
+    ent.renderfx = RF_FIRST_PERSON | RF_DEPTHHACK | RF_NOSHADOW | RF_MINLIGHT;
+    memset(ent.shaderRGBA, 255, sizeof(ent.shaderRGBA));
+    if (hurt) rd->rdflags |= RDF_OE_WAND_HURT;
+    if (invisible) rd->rdflags |= RDF_OE_WAND_INVISIBLE;
+    if ((hurt || invisible) && !Cvar_VariableIntegerValue("r_dx12RTXActive")) {
+        if (!invisible) re.AddRefEntityToScene(&ent);
+        ent.customShader = re.RegisterShader("models/weapons/oe2_wand/status");
+        ent.shaderRGBA[0] = 255;
+        ent.shaderRGBA[1] = hurt ? 24 : 222;
+        ent.shaderRGBA[2] = hurt ? 12 : 195;
+        ent.shaderRGBA[3] = invisible ? 88 : 72;
+    }
+    re.AddRefEntityToScene(&ent);
+    {
+        const int glow = (cmd->source >> 8) & 255;
+        if (!staff && !invisible && (casting || (glow >= 4 && glow <= 7))) {
+            static const vec3_t colors[] = {{1,.82f,.47f},{1,.27f,.10f},{.43f,.65f,1},{.12f,.85f,.95f}};
+            const float *color = colors[glow >= 4 && glow <= 7 ? glow-4 : 0];
+            orientation_t muzzle;
+            if (re.LerpTag(&muzzle, ent.hModel, 0, 0, 0, "tag_flash")) {
+                vec3_t pos;
+                VectorCopy(ent.origin, pos);
+                for (i=0;i<3;i++) VectorMA(pos, muzzle.origin[i], ent.axis[i], pos);
+                const float power = casting ? .45f : .07f;
+                re.AddLightToScene(pos, scale*(casting ? 42.f : 9.f),
+                    color[0]*power, color[1]*power, color[2]*power);
+            }
+        }
+    }
+}
 static const char *CL_MapExtension( const char *path ) {
 	const char *dot = strrchr(path,'.');
 	const char *slash = strrchr(path,'/');
@@ -1067,6 +1797,7 @@ static void CL_Q3FindSpawn( void ) {
 /* loads maps/<name>.bsp into the renderer (restarting it when another map is loaded) */
 static qboolean CL_Q3LoadMap( const char *arg, qboolean reload ) {
 	char name[MAX_QPATH];
+	const char *hound;
 
 	Q_strncpyz( name, arg, sizeof( name ) );
 	if ( !strchr( name, '/' ) ) {
@@ -1085,8 +1816,32 @@ static qboolean CL_Q3LoadMap( const char *arg, qboolean reload ) {
 			CL_Vid_Restart_f();
 		}
 		re.LoadWorld( name );
+	} else {
+		/* A hot DXR reload releases the previous world's *oetex images.
+		 * Keep the CPU texels and lazily repopulate only the visible slots. */
+		++textureGen;
 	}
-	OE_RegisterSpriteModelOverrides( re.RegisterModel );
+	CL_OE2ResetModels();
+	// DXR seals its material atlas on the first world draw. Reserve the view weapon
+	// while loading the map, including when it is first equipped later in play.
+	if (Cvar_VariableIntegerValue("r_dx12RTXActive") && !Q_stricmp(Cvar_VariableString("fs_game"), "oe2")) {
+        int id;
+        for (id=HD_DAGGER;id<HD_COUNT;id++) CL_OE2RegisterModel((oe2ModelId_t)id);
+		re.RegisterModel(OE_WAND_MODEL);
+		re.RegisterModel(OE_STAFF_MODEL);
+		/* A world reload rebuilds the DXR model table without restarting the renderer. */
+		Com_Memset(orcRanks, 0, sizeof(orcRanks));
+		bobModels.generation = 0;
+		if (oe_bobModel && oe_bobModel->integer) CL_HwRegisterBob();
+	}
+	CL_HwResetActorMotion();
+	/* DS meshes also need their indexed cutout skins in the atlas before the first draw. */
+	OE_RegisterSpriteModelOverrides( CL_HwPreloadSpriteModel, Cvar_VariableIntegerValue("r_dx12RTXActive") != 0 );
+	hound = OE_SpriteModelOverride((OE_HWSRC_SPRITE << 24) | 98);
+	Cvar_Set("oe_hwBestiary", hound && CL_OE2ModelByPath(hound) == HD_CERBERUS &&
+	    CL_OE2RegisterModel(HD_CERBERUS) ? "1" : "0");
+    ++wallGeneration;
+    if (Cvar_VariableIntegerValue("r_dx12RTXActive")) OE_PreloadWallModels(CL_HwPreloadWall);
 	Q_strncpyz( q3MapName, name, sizeof( q3MapName ) );
 	CL_Q3FindSpawn();
 	return qtrue;
@@ -1379,7 +2134,7 @@ static void CL_Q3PlayoverView( refdef_t *rd, float *yawOut ) {
 	if (CL_HwMappedGameplay()) {
         rd->vieworg[0]=s->viewX/65536.0f;
         rd->vieworg[1]=-s->viewY/65536.0f;
-        rd->vieworg[2]=s->viewZ/65536.0f;
+        rd->vieworg[2]=s->viewZ/65536.0f + CL_FreeEyeOffset();
         if (q3CustomPlayover) VectorAdd(rd->vieworg,q3GameOffset,rd->vieworg);
         *yawOut=CL_HwViewYaw(s->angle*(360.0f/1024.0f));
         CL_HwViewAxis(*yawOut,CL_HwViewPitch(),rd->viewaxis);
@@ -1392,7 +2147,7 @@ static void CL_Q3PlayoverView( refdef_t *rd, float *yawOut ) {
 
 	rd->vieworg[0] = q3SpawnOrigin[0] + scale * ( dx * cos( rot ) - dy * sin( rot ) );
 	rd->vieworg[1] = q3SpawnOrigin[1] + scale * ( dx * sin( rot ) + dy * cos( rot ) );
-	rd->vieworg[2] = q3SpawnOrigin[2] + 26 + scale * ( s->viewZ - poAnchorZ ) / 65536.0f;
+	rd->vieworg[2] = q3SpawnOrigin[2] + 26 + scale * ( ( s->viewZ - poAnchorZ ) / 65536.0f + CL_FreeEyeOffset() );
 	CL_HwViewAxis( yaw, 0, rd->viewaxis );
 	*yawOut = yaw;
 }
@@ -1408,7 +2163,6 @@ static void CL_OE2ApplyCeiling( refdef_t *rd ) {
 		rd->rdflags |= RDF_OE2_LOW_CEILING;
 }
 
-static float lanternRaise;
 static int lanternUpdateTime;
 
 static qboolean CL_OE2Playover(void) {
@@ -1418,9 +2172,10 @@ static qboolean CL_OE2Playover(void) {
 
 static void CL_UpdateLantern(void) {
     int now = Sys_Milliseconds();
-    qboolean active = Cvar_VariableIntegerValue("r_dx12RTXActive") &&
-        q3Mode == Q3_PLAYOVER && CL_OE2Playover() &&
-        strstr(q3MapName, ".proc") && Cvar_VariableIntegerValue("r_oeDarkMode");
+    qboolean active = hwShown.valid && !Q_stricmp(Cvar_VariableString("fs_game"),"oe2") &&
+        Cvar_VariableIntegerValue("r_oeDarkMode") &&
+        (q3Mode!=Q3_PLAYOVER || CL_OE2Playover());
+    lanternSubmitted=qfalse;
     if (!active) {
         lanternRaise = 0;
     } else if (lanternUpdateTime) {
@@ -1432,24 +2187,35 @@ static void CL_UpdateLantern(void) {
     lanternUpdateTime = now;
 }
 
+static void CL_HwAddLantern(refdef_t *rd) {
+    float size=.7f, center,phase,eased;
+    int from,to;
+    refEntity_t root={0};
+    vec3_t light;
+    if (lanternRaise<=0 || !hwShown.valid) return;
+    lanternSide=weaponShown.drawW && (weaponShown.source>>24)==OE_HWSRC_STAFF_VIEW ? weaponMotion.swingSide : 0.f;
+    center=.5f*size*rd->height/rd->width;
+    center+=(1.f-2.f*center)*lanternSide;
+    eased=lanternRaise*lanternRaise*(3.f-2.f*lanternRaise);
+    CL_HwViewRoot(rd,center,1.f+(1.f-eased)*size,size,1.f,&root);
+    VectorMA(rd->vieworg,7.f,rd->viewaxis[0],light);
+    VectorMA(light,4.2f*(1.f-2.f*lanternSide),rd->viewaxis[1],light);
+    re.AddLightToScene(light,230,lanternRaise*1.8f,lanternRaise*1.12f,lanternRaise*.54f);
+    if (!CL_OE2RegisterModel(HD_LANTERN)) return;
+    phase=8.f*lanternSide;from=(int)phase;to=MIN(from+1,8);
+    CL_OE2DrawPose(HD_LANTERN,&root,from,to,phase-from);
+    lanternSubmitted=qtrue;
+}
+
 static void CL_ProcLiveLights(refdef_t *rd) {
     const oeHwScene_t *s = &hwShown.scene;
     int i;
     const qboolean stockOe2 = !Q_stricmpn(q3MapName, "maps/oe2_", 9);
     const qboolean oe2 = CL_OE2Playover();
     const qboolean ds = !Q_stricmpn(q3MapName, "maps/oeds_", 10);
-    const qboolean authoredDlc = !Q_stricmp(q3MapName, "maps/dlc01_entrance.proc") ||
-        !Q_stricmp(q3MapName, "maps/dlc01_dragon_lair.proc");
     if (!Cvar_VariableIntegerValue("r_dx12RTXActive") || !hwShown.valid ||
         (!oe2 && !ds) || !strstr(q3MapName,".proc")) return;
-    if (oe2 && q3Mode == Q3_PLAYOVER && lanternRaise > 0) {
-        vec3_t origin;
-        VectorMA(rd->vieworg, 6, rd->viewaxis[0], origin);
-        re.AddLightToScene(origin, 230, lanternRaise*1.8f, lanternRaise*1.12f, lanternRaise*0.54f);
-    }
-    if (authoredDlc) {
-        rd->rdflags |= RDF_OE_CUSTOM_WORLD | RDF_OE_AUTHORED_LIGHTS;
-    } else if (oe2 && !stockOe2 && !s->numLights) {
+    if (oe2 && !stockOe2 && !s->numLights) {
         rd->rdflags |= RDF_OE_CUSTOM_WORLD;
         return; // Authored .map lights also light levels without live light sprites.
     }
@@ -1462,8 +2228,7 @@ static void CL_ProcLiveLights(refdef_t *rd) {
             lastCount = s->numLights;
         }
     }
-    if (!authoredDlc)
-        rd->rdflags |= oe2 ? RDF_OE2_LIVE_LIGHTS : RDF_OEDS_RTX_LIGHTS;
+    rd->rdflags |= oe2 ? RDF_OE2_LIVE_LIGHTS : RDF_OEDS_RTX_LIGHTS;
     for (i = 0; i < s->numLights; ++i) {
         const oeHwLight_t *l = &s->lights[i];
         vec3_t pos = {(float)l->x, (float)-l->y, (float)l->z};
@@ -1491,6 +2256,8 @@ static void CL_Q3DrawPlayover( float sx, float sy, float scale ) {
 	if (CL_HwMappedGameplay()) CL_HwAddScene(rd.viewaxis, qtrue);
 	if (q3CustomPlayover) rd.rdflags |= RDF_OE_CUSTOM_WORLD;
     CL_ProcLiveLights(&rd);
+	CL_HwAddViewWeapon(&rd);
+	CL_HwAddLantern(&rd);
 	re.RenderScene( &rd );
 }
 
@@ -1527,6 +2294,40 @@ qboolean CL_FreePlayActive( void ) {
 		cls.realtime - fpLastAsk < 250;
 }
 
+/* Only the three OE modules enable these controls, and only while walking.
+ * Measure the arc in real time, independent of the turn clock and frame rate. */
+static struct {
+	qboolean active, jumping, crouching;
+	int jumpStart, lastUpdate;
+	float duck;
+} fpPose;
+static qboolean fpPoseKey[2];
+
+static float CL_FreeEyeOffset( void ) {
+	float t, step, height = 0;
+	if ( !fpPose.active || !CL_FreePlayActive() ) return 0;
+	step = Com_Clamp( 0, 1, (cls.realtime - fpPose.lastUpdate) / 160.f );
+	fpPose.lastUpdate = cls.realtime;
+	fpPose.duck = Com_Clamp( 0, 1, fpPose.duck + (fpPose.crouching ? step : -step) );
+	if ( fpPose.jumping ) {
+		t = Com_Clamp( 0, 1, (cls.realtime - fpPose.jumpStart) / 540.f );
+		height = 60.f * t * (1.f - t);
+		if ( t >= 1 ) fpPose.jumping = qfalse;
+	}
+	t = fpPose.duck;
+	return height - 14.f * t*t*(3.f - 2.f*t);
+}
+
+int CL_FreePose( int enabled, int reset ) {
+	if ( !enabled || reset || !fpPose.active || !CL_FreePlayActive() || CL_HwWorldViewActive() ) {
+		Com_Memset( &fpPose, 0, sizeof(fpPose) );
+		if ( !enabled || !CL_FreePlayActive() || CL_HwWorldViewActive() ) return 0;
+		fpPose.active = qtrue;
+		fpPose.lastUpdate = cls.realtime;
+	}
+	return (int)roundf( CL_FreeEyeOffset() );
+}
+
 int CL_FreeMove( oeFreeMove_t *move ) {
 	static int lastTime;
 	float pad[4];
@@ -1543,10 +2344,12 @@ int CL_FreeMove( oeFreeMove_t *move ) {
 		return mode;
 	}
 	if ( !CL_FreePlayActive() ) {
+		fpPose.active = qfalse;
 		fpYaw = 0;	// the mouse moved for something else
 	}
 	fpLastAsk = cls.realtime;
 	move->speed = oe_moveSpeed->integer > 0 ? oe_moveSpeed->integer : 192;
+	if ( fpPose.active && fpPose.crouching ) move->speed = MAX( 1, move->speed / 2 );
 	move->turnMs = oe_turnTime->integer >= 100 ? oe_turnTime->integer : 100;
 	if ( q3Mode == GAME_FREECAM || q3Mode == Q3_FREECAM ) {
 		return mode;	// the keys and the mouse fly the free camera
@@ -1573,8 +2376,21 @@ int CL_FreeMove( oeFreeMove_t *move ) {
 	return mode;
 }
 
-/* the left button acts while exploring freely: qtrue if taken */
+/* Consume matching key releases even when a menu opened during the press. */
 qboolean CL_FreePlayKey( int key, qboolean down ) {
+	if ( key == K_SPACE || key == K_CTRL ) {
+		const int slot = key == K_CTRL;
+		if ( down ? (!fpPose.active || !CL_FreePlayActive() || CL_HwWorldViewActive()) : !fpPoseKey[slot] )
+			return qfalse;
+		fpPoseKey[slot] = down;
+		CL_FreeEyeOffset();
+		if ( slot ) fpPose.crouching = down;
+		else if ( down && !fpPose.jumping ) {
+			fpPose.jumping = qtrue;
+			fpPose.jumpStart = cls.realtime;
+		}
+		return qtrue;
+	}
 	if ( down && CL_FreePlayActive() &&
 		( key == 'w' || key == 'a' || key == 's' || key == 'd' ||
 		  key == K_UPARROW || key == K_DOWNARROW || key == K_LEFTARROW || key == K_RIGHTARROW ) ) {
@@ -1732,7 +2548,7 @@ qboolean CL_HwDraw( float x, float y, float dw, float dh ) {
 		}
 	}
 	if(hwShown.valid)CL_HwDrawGpuSprites(x,y,dw,dh,w,h);
-	if (hwShown.valid && lanternRaise > 0) {
+	if (hwShown.valid && lanternRaise > 0 && !lanternSubmitted) {
         const oeHwScene_t *scene = &hwShown.scene;
         float size = scene->rect[3] * dh / h * 0.70f;
         float left = x + scene->rect[0] * dw / w;
@@ -1747,16 +2563,26 @@ qboolean CL_HwDraw( float x, float y, float dw, float dh ) {
 }
 
 void CL_HwRendererStarted( void ) {
+    CL_OE2ResetModels();
     CL_HwDiscardSprites();
 	rendererGen++;
+    ++wallGeneration;
 	hwOverlayShader = 0;
 	CL_DsRendererStarted();
 }
 
 void CL_HwInit( void ) {
 	Cvar_Get("oe_hwBillboardOrigins", "1", CVAR_ROM);
+    Cvar_Get("oe_hwFireVolumes", "1", CVAR_ROM);
+	Cvar_Get("oe_hwActorPoses", "1", CVAR_ROM);
+	Cvar_Get("oe_hwBestiary", "0", CVAR_ROM);
+	Cvar_Get("oe_hwModelEvents", "1", CVAR_ROM);
 	Cmd_AddCommand("oe_gpuWeaponStats",CL_HwGpuStats_f);
 	oe_gpuWeapons = Cvar_Get("oe_gpuWeapons","1",CVAR_ARCHIVE);
+	oe_wandModel = Cvar_Get("oe_wandModel","1",CVAR_ARCHIVE);
+	oe_staffModel = Cvar_Get("oe_staffModel","1",CVAR_ARCHIVE);
+	oe_bobModel = Cvar_Get("oe_bobModel","1",CVAR_ARCHIVE);
+	Cvar_Get("oe_bobFirstPerson","0",CVAR_ARCHIVE);
 	oe_renderer = Cvar_Get( "oe_renderer", "1", CVAR_ARCHIVE );	// read when a game starts
 	// Map selection reads this before the DXR world or its lights exist.
 	Cvar_Get( "r_id4RayLighting", "1", CVAR_ARCHIVE );
@@ -1767,6 +2593,7 @@ void CL_HwInit( void ) {
     Cvar_Get("oe_lantern", "0", CVAR_TEMP);
     Cvar_Get("r_useFXAA", "0", CVAR_ARCHIVE);
     Cvar_Get("oe_replaceSpritesWithModels", "1", CVAR_ARCHIVE);
+    Cvar_Get("oe_censored", "0", CVAR_ARCHIVE);
 	Cvar_Get( "r_oe_remasteredlighting", "0", CVAR_ARCHIVE );
 	oe_hwFilter = Cvar_Get( "oe_hwFilter", "0", CVAR_ARCHIVE );
 	doom_hwFilter = Cvar_Get( "doom_hwFilter", "1", CVAR_ARCHIVE );

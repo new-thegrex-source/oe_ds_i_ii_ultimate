@@ -24,7 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { OPT_HUD, OPT_SOFTKEYS, OPT_RESOLUTION, OPT_DISPLAY, OPT_FULLSCREEN, OPT_RENDERER, OPT_APPLY, OPT_MOVEMENT, OPT_JOYSTICK, OPT_GAMEPAD_REMAP, OPT_REMASTERED_LIGHTING, OPT_VIDEO, OPT_ANTIALIAS, OPT_DLSS_QUALITY, OPT_FRAME_GENERATION, OPT_RTX_LIGHTING, OPT_RTX_QUALITY, OPT_SPRITE_MODELS, OPT_HBAO, OPT_COUNT };
+enum { OPT_HUD, OPT_SOFTKEYS, OPT_RESOLUTION, OPT_DISPLAY, OPT_FULLSCREEN, OPT_RENDERER, OPT_APPLY, OPT_MOVEMENT, OPT_BOB_CAMERA, OPT_JOYSTICK, OPT_GAMEPAD_REMAP, OPT_REMASTERED_LIGHTING, OPT_VIDEO, OPT_ANTIALIAS, OPT_DLSS_QUALITY, OPT_FRAME_GENERATION, OPT_RTX_LIGHTING, OPT_RTX_QUALITY, OPT_SPRITE_MODELS, OPT_HBAO, OPT_GRASS_DENSITY, OPT_COUNT };
 enum { AA_OFF, AA_FXAA, AA_TAA, AA_DLSS };
 
 static int hudAtStart = -1;		/* oe_hudScale when the game laid out its screen */
@@ -43,7 +43,7 @@ static int isVideoRow(int row)
            row == OPT_REMASTERED_LIGHTING || row == OPT_ANTIALIAS ||
            row == OPT_DLSS_QUALITY || row == OPT_FRAME_GENERATION ||
            row == OPT_RTX_LIGHTING || row == OPT_RTX_QUALITY ||
-           row == OPT_SPRITE_MODELS || row == OPT_HBAO;
+           row == OPT_SPRITE_MODELS || row == OPT_HBAO || row == OPT_GRASS_DENSITY;
 }
 
 static int cvarInt(const char *name)
@@ -95,6 +95,11 @@ int Options_softkeyBar(void)
 	return softkeysAtStart;
 }
 
+int Options_bobFirstPerson(void)
+{
+    return cvarInt("oe_bobFirstPerson") != 0;
+}
+
 int Options_count(void)
 {
 	int i;
@@ -112,11 +117,14 @@ int Options_count(void)
 	for (i = 0; i < OPT_COUNT; i++) {
         if (hasVideoPage && (videoPage ? !isVideoRow(i) : isVideoRow(i)))
             continue;
-        if ((!hasVideoPage && (i == OPT_VIDEO || i == OPT_RENDERER)) || (!oe2 && i == OPT_SPRITE_MODELS))
+        if ((!hasVideoPage && (i == OPT_VIDEO || i == OPT_RENDERER)) ||
+            (!oe2 && (i == OPT_SPRITE_MODELS || i == OPT_BOB_CAMERA)))
             continue;
         if ((i == OPT_RTX_LIGHTING || i == OPT_RTX_QUALITY) && ((!oe2 && !oeds) || !dx12))
             continue;
         if (i == OPT_HBAO && !dx12)
+            continue;
+        if (i == OPT_GRASS_DENSITY && (!oe2 || !dx12))
             continue;
         if ((i == OPT_DLSS_QUALITY || i == OPT_FRAME_GENERATION) && antialiasMode(dx12) != AA_DLSS)
             continue;
@@ -228,10 +236,21 @@ void Options_row(int i, char *label, int labelSize, char *value, int valueSize)
         snprintf(label, labelSize, "%s", Loc_Label("ui.rtx.lighting", "Remastered RTX Lighting"));
         snprintf(value, valueSize, "%s", cvarInt("r_oeDarkMode") ? Loc_Label("ui.rtx.on", "On") : Loc_Label("ui.rtx.off", "Off"));
         break;
+    case OPT_GRASS_DENSITY:
+        v = cvarInt("r_oeGrassDensity");
+        if (v < 0 || v > 4) v = 3;
+        snprintf(label, labelSize, "%s", Loc_Label("ui.rtx.grass", "Grass density"));
+        snprintf(value, valueSize, "%s", v ? Loc_Label(rtxQualityKeys[v-1], rtxQualityLabels[v-1]) : Loc_Label("ui.rtx.off", "Off"));
+        break;
     case OPT_RTX_QUALITY:
         v = rtxQuality() - 1;
         snprintf(label, labelSize, "%s", Loc_Label("ui.rtx.quality", " RTX Lighting Quality"));
         snprintf(value, valueSize, "%s", Loc_Label(rtxQualityKeys[v], rtxQualityLabels[v]));
+        break;
+    case OPT_BOB_CAMERA:
+        snprintf(label, labelSize, "%s", Loc_Label("ui.bob.camera", "Bob camera"));
+        snprintf(value, valueSize, "%s", Options_bobFirstPerson() ?
+                 Loc_Label("ui.bob.first", "First person") : Loc_Label("ui.bob.third", "Third person"));
         break;
     case OPT_MOVEMENT:
 		snprintf(label, labelSize, "%s", "Movement");
@@ -297,6 +316,9 @@ int Options_select(int i)
 		v = cvarInt("oe_hudScale") + 1;
 		cvarSetInt("oe_hudScale", v > 8 ? 0 : v);
 		return 1;
+    case OPT_BOB_CAMERA:
+        cvarSetInt("oe_bobFirstPerson", !Options_bobFirstPerson());
+        return 1;
 	case OPT_SOFTKEYS:
 		cvarSetInt("oe_softkeyBar", !cvarInt("oe_softkeyBar"));
 		return 1;
@@ -326,6 +348,10 @@ int Options_select(int i)
         cvarSetInt("r_oeDarkMode", v);
         if (!v) cvarSetInt("oe_lantern", 0);
         return 3; /* the quality row appears or disappears */
+    case OPT_GRASS_DENSITY:
+        v = cvarInt("r_oeGrassDensity");
+        cvarSetInt("r_oeGrassDensity", v >= 0 && v < 4 ? v + 1 : 0);
+        return 1;
     case OPT_RTX_QUALITY:
         cvarSetInt("r_oeRTXLightingQuality", rtxQuality() % 4 + 1);
         return 1;

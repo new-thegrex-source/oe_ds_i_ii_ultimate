@@ -30,6 +30,85 @@ static const RemasteredLightSource remasteredLightSources[] = {
 #define SPRITE_FRAME_MASK  0xf00u
 
 static int renderRayLights;
+static int renderBestiary, renderCensored;
+
+static int bestiaryTile(int tile)
+{
+	return (tile >= 26 && tile <= 49 && tile != 28) || tile == 57 || tile == 58;
+}
+
+int Render_censorMonster(const Entity *entity)
+{
+	char enabled[8];
+	if (!entity || !entity->def || (entity->def->eType != 2 && entity->def->eType != 9) ||
+	    (entity->def->eSubType != 5 && entity->def->eSubType != 8))
+		return 0;
+	trap_Cvar_VariableStringBuffer("oe_censored", enabled, sizeof(enabled));
+	return enabled[0] == '1';
+}
+
+/* A critical kill or an undead enemy can be removed immediately. Finish the
+ * model clip without keeping a targetable entity or modifying the save. */
+typedef struct {
+	int slot, tile, x, y, z, scale, start;
+} deathPose_t;
+static deathPose_t deaths[16];
+static int nextDeath;
+
+void Render_resetDeaths(void)
+{
+	memset(deaths, 0, sizeof(deaths));
+	nextDeath = 0;
+}
+
+void Render_queueHiddenDeath(Render *render, const Sprite *sprite)
+{
+	deathPose_t *pose;
+	int tile = sprite->info & 255;
+	if (!Hw_enabled() || !renderBestiary || !bestiaryTile(tile))
+		return;
+	pose = &deaths[nextDeath];
+	nextDeath = (nextDeath + 1) % 16;
+	pose->slot = (int)(sprite - render->sprites);
+	pose->tile = tile;
+	pose->x = sprite->x;
+	pose->y = sprite->y;
+	pose->z = sprite->z;
+	pose->scale = rshl(sprite->scale, 10);
+	pose->start = App_getUpTimeMS();
+}
+
+void Render_drawHiddenDeaths(Render *render)
+{
+	int i, now;
+	if (!renderBestiary || !Hw_inScene())
+		return;
+	now = App_getUpTimeMS();
+	for (i = 0; i < 16; ++i) {
+		deathPose_t *pose = &deaths[i];
+		if (!pose->tile)
+			continue;
+		if (now < pose->start || now - pose->start >= 800 || pose->slot >= render->numSprites ||
+		    !(render->sprites[pose->slot].info & SPRITE_HIDDEN)) {
+			pose->tile = 0;
+			continue;
+		}
+		RenderHw_setActor(pose->slot, 0, 0, 0);
+		RenderHw_actorPose(7);
+		Render_drawSpriteAt(render, pose->x, pose->y, pose->z, render->spriteRemap[pose->tile],
+		                    0, 0, 0, pose->scale, 0);
+		RenderHw_setActor(-1, 0, 0, 0);
+	}
+}
+
+static const Sprite *usedKeg;
+static int kegTime;
+
+void Render_kegUsed(Sprite *sprite)
+{
+	usedKeg = sprite;
+	kegTime = App_getUpTimeMS();
+}
 
 /* The sprite's direction controls its artwork. Use the supporting map wall
  * and room tiles to decide which side can actually receive the light. */
@@ -114,8 +193,15 @@ static void Render_addRemasteredSpriteLight(const Render *render, const Sprite *
                     y += dy * clearance;
                 }
             }
-			Hw_addLight(x, y, z, src->radius,
-			            src->red, src->green, src->blue, src->power);
+            int power = src->power;
+            if (renderRayLights && (tile == 130 || tile == 136)) {
+                // Animate illumination independently for fixtures in the same room.
+                unsigned phase = (unsigned)App_getUpTimeMS() + (unsigned)(x*17 + y*31);
+                int flicker = Math_abs((int)(phase % 378) - 189) / 8 + Math_abs((int)(phase % 174) - 87) / 9;
+                power = (tile == 130 ? 162 : 180) + flicker;
+                z -= tile == 130 ? 10 : 12;
+            }
+            Hw_addLight(x, y, z, src->radius, src->red, src->green, src->blue, power);
 			return;
 		}
 	}
@@ -128,6 +214,11 @@ void Render_prepareSpriteLights(const Render *render)
 	trap_Cvar_VariableStringBuffer("r_dx12RTXActive", renderer, sizeof(renderer));
 	trap_Cvar_VariableStringBuffer("r_id4RayLighting", lighting, sizeof(lighting));
 	renderRayLights = renderer[0] == '1' && lighting[0] == '1';
+	trap_Cvar_VariableStringBuffer("oe_censored", renderer, sizeof(renderer));
+	renderCensored = renderer[0] == '1';
+	trap_Cvar_VariableStringBuffer("oe_hwBestiary", renderer, sizeof(renderer));
+	trap_Cvar_VariableStringBuffer("oe_replaceSpritesWithModels", lighting, sizeof(lighting));
+	renderBestiary = renderer[0] == '1' && lighting[0] == '1';
 	if (renderRayLights) {
 		/* Off-screen fixtures still illuminate geometry in the DXR scene. */
 		for (i = 0; i < render->numSprites; ++i)
@@ -257,7 +348,7 @@ static int pickFrame(Render *r, Sprite *sprite, int tileKey, int frame, int *z, 
 }
 
 /* 0x00032630 */
-void Render_drawSprite(Render *render, Sprite *sprite)
+static void drawNativeSprite(Render *render, Sprite *sprite)
 {
 	Applet *app = g_app;
 	Canvas *cv;
@@ -265,8 +356,6 @@ void Render_drawSprite(Render *render, Sprite *sprite)
 	uint32_t info = sprite->info;
 
 	if (info & SPRITE_HIDDEN)
-		return;
-	if (Dlc01_DrawDragon(render, sprite))
 		return;
 	if (!renderRayLights)
 		Render_addRemasteredSpriteLight(render, sprite);
@@ -302,7 +391,7 @@ void Render_drawSprite(Render *render, Sprite *sprite)
 
 	/* sprite 0x82 standing on the camera: pushed ahead along the view step */
 	cv = app->canvas;
-	if (tile == 0x82 && cv->viewX == x && cv->viewY == y) {
+	if (!renderRayLights && tile == 0x82 && cv->viewX == x && cv->viewY == y) {
 		y += (cv->viewStepY >> 6) * 18;
 		if (sprite->scale != 0x40)
 			scale = 0x10000;
@@ -717,6 +806,26 @@ void Render_drawSprite(Render *render, Sprite *sprite)
 	}
 
 	/* the sprite itself */
+	if (tileKey == 96 || tileKey == 97) {
+		int elapsed = App_getUpTimeMS() - kegTime;
+		RenderHw_actorPose(sprite == usedKeg && elapsed >= 0 && elapsed < 520 ? 4 : 0);
+	} else if (bestiaryTile(tileKey)) {
+		int rising = frame == 7 && ent && ent->monster && ent->def->eSubType == 8 &&
+		             (ent->monster->flags & 0x8000);
+		RenderHw_actorPose(rising ? 10 : frame);
+		/* The original ghost shader draws a grey span without any texture.
+		 * Keep a textured actor report for the model renderer. */
+		if (renderBestiary && Hw_inScene() && ((mode >= 1 && mode <= 3) || mode == 8))
+			mode = 0;
+		if (renderCensored) {
+			if (tile >= 47 && tile <= 49 && frame == 7) frame = 6;
+			if (tile >= 38 && tile <= 40) {
+				if (frame == 9) frame = 0;
+				else if (frame == 4 || frame == 5) frame -= 2;
+				else if (frame == 6 || frame == 7) frame = 1;
+			}
+		}
+	} else RenderHw_actorPose(frame);
 	Render_drawSpriteAt(render, x, y, z, render->spriteRemap[tile], frame, (int)drawFlags, mode, scale, extra);
 
 	ent = sprite->ent;
@@ -737,7 +846,34 @@ void Render_drawSprite(Render *render, Sprite *sprite)
 		}
 	}
 
-	if (tileKey == 0x88)
-		Render_drawSpriteAt(render, x, y, z, render->spriteRemap[SPR_OVERLAY_88], frame, (int)drawFlags, 4,
-		                    scale, extra);
+    if (tileKey == 0x88) {
+        if (renderRayLights) RenderHw_firePass(OE_HW_BRAZIER_GLOW);
+        Render_drawSpriteAt(render, x, y, z, render->spriteRemap[SPR_OVERLAY_88], frame, (int)drawFlags, 4,
+                            scale, extra);
+        if (renderRayLights) RenderHw_firePass(0);
+    }
+}
+
+void Render_drawSprite(Render *render, Sprite *sprite)
+{
+	int tile = sprite->info & 255;
+	int tracked = !(sprite->info & SPRITE_WALL_TEX) && ((tile >= 17 && tile <= 25) || tile == 56 || bestiaryTile(tile) ||
+	    (tile >= 66 && tile <= 71) || tile == 96 || tile == 97 || tile == 121 ||
+	    (tile >= 142 && tile <= 150) || (tile >= 188 && tile <= 191));
+	/* Only the native, uncensored sprite set needs the detached hound head. */
+	if (tile == 0x95 && !(sprite->info & SPRITE_WALL_TEX) && sprite->ent && sprite->ent->monster &&
+	    sprite->ent->def->eSubType == 5 && (renderCensored || (renderBestiary && Hw_inScene())))
+		return;
+	if (tracked) {
+		Entity *ent = sprite->ent;
+		int rank = tile >= 17 && tile <= 22 ? (tile - 17) % 3 : tile == 56 ? 2 : tile == 67;
+		int facing = ent && ent->monster ? (ent->monster->flags >> 12) & 7 : 0;
+		RenderHw_setActor((int)(sprite - render->sprites), rank, facing, tile >= 23 && tile <= 25);
+		RenderHw_actorPose((sprite->info >> 8) & 15);
+	}
+    const int campfire = renderRayLights && tile == 130 && !(sprite->info & SPRITE_WALL_TEX);
+    if (campfire) RenderHw_firePass(OE_HW_CAMPFIRE);
+    drawNativeSprite(render, sprite);
+    if (campfire) RenderHw_firePass(0);
+	if (tracked) RenderHw_setActor(-1, 0, 0, 0);
 }

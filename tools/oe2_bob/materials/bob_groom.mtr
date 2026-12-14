@@ -1,0 +1,7 @@
+models/players/bob/groom
+{
+    diffusemap models/players/bob/groom.png
+    alphaTest 0.5
+    furSheen
+    furCoverageMap models/players/bob/groom_coverage.png
+}

@@ -1124,7 +1124,8 @@ static qboolean FS_DlcCanRead(const searchpath_t *search, const char *name) {
 		!(search->pack && search->pack->dlc);
 }
 
-int FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueFILE ) {
+static int FS_OpenFileReadRange( const char *filename, fileHandle_t *file, qboolean uniqueFILE,
+		searchpath_t *first, const searchpath_t *end ) {
 	searchpath_t	*search;
 	char			*netpath;
 	pack_t			*pak;
@@ -1145,7 +1146,7 @@ int FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueF
 		// just wants to see if file is there
 		if (!filename) return qfalse;
 		if (*filename == '/' || *filename == '\\') ++filename;
-		for ( search = fs_searchpaths ; search ; search = search->next ) {
+		for ( search = first ; search != end ; search = search->next ) {
 			if (!FS_DlcCanRead(search, filename)) continue;
 			//
 			if ( search->pack ) {
@@ -1205,7 +1206,7 @@ int FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueF
 	*file = FS_HandleForFile();
 	fsh[*file].handleFiles.unique = uniqueFILE;
 
-	for ( search = fs_searchpaths ; search ; search = search->next ) {
+	for ( search = first ; search != end ; search = search->next ) {
 		if (!FS_DlcCanRead(search, filename)) continue;
 		//
 		if ( search->pack ) {
@@ -1328,6 +1329,40 @@ int FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueF
 #endif
 	*file = 0;
 	return -1;
+}
+
+int FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueFILE ) {
+	return FS_OpenFileReadRange(filename, file, uniqueFILE, fs_searchpaths, NULL);
+}
+
+/* Per-key override manifests compose in reverse search order: a mod or loose
+ * file can replace individual entries without hiding the rest of the base pack. */
+void FS_ReadTextLayers( const char *qpath, void (*parse)(char *, void *), void *context ) {
+	searchpath_t *search, **layers;
+	int count = 0;
+
+	for (search = fs_searchpaths; search; search = search->next) count++;
+	if (!count) return;
+	layers = Z_Malloc(count * sizeof(*layers));
+	count = 0;
+	for (search = fs_searchpaths; search; search = search->next) layers[count++] = search;
+	while (count) {
+		fileHandle_t handle;
+		int length;
+		search = layers[--count];
+		length = FS_OpenFileReadRange(qpath, &handle, qfalse, search, search->next);
+		if (!handle) continue;
+		if (length > 0) {
+			char *text = Hunk_AllocateTempMemory(length + 1);
+			if (FS_Read(text, length, handle) == length) {
+				text[length] = 0;
+				parse(text, context);
+			}
+			Hunk_FreeTempMemory(text);
+		}
+		FS_FCloseFile(handle);
+	}
+	Z_Free(layers);
 }
 
 
@@ -1614,6 +1649,15 @@ int	FS_FileIsInPAK(const char *filename, int *pChecksum ) {
 	return -1;
 }
 
+/* A renderer-generated asset has the same lifetime as a file read from a pak. */
+void *FS_AllocReadBuffer( int length ) {
+	byte *data = Hunk_AllocateTempMemory(length+1);
+	fs_loadCount++;
+	fs_loadStack++;
+	data[length]=0;
+	return data;
+}
+
 /*
 ============
 FS_ReadFile
@@ -1709,10 +1753,7 @@ int FS_ReadFile( const char *qpath, void **buffer ) {
 		return len;
 	}
 
-	fs_loadCount++;
-	fs_loadStack++;
-
-	buf = Hunk_AllocateTempMemory(len+1);
+	buf = FS_AllocReadBuffer(len);
 	*buffer = buf;
 
 	FS_Read (buf, len, h);

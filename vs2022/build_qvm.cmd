@@ -27,10 +27,6 @@ set "TMPD=%~dp0..\build\obj\qvm"
 set "LCC=%OUT%tools\q3lcc.exe"
 set "ASM=%OUT%tools\q3asm.exe"
 
-if /i "%MODE%"=="dlc01" (
-	call :game oe2 dlc01
-	exit /b !errorlevel!
-)
 if /i "%MODE%"=="clean" (
 	if exist "%TMPD%" rd /s /q "%TMPD%"
 	if exist "%OUT%oe\vm\oegame.qvm" del /q "%OUT%oe\vm\oegame.qvm"
@@ -85,12 +81,6 @@ set "G=%~1"
 set "OBJ=%TMPD%\%G%"
 set "VMDIR=%OUT%%G%\vm"
 set "VMNAME=oegame"
-set "DLCDEF="
-if /i "%~2"=="dlc01" (
-	set "OBJ=%TMPD%\cgame_oe2_DLC01"
-	set "VMNAME=cgame_oe2_DLC01"
-	set "DLCDEF=-DOE2_DLC01"
-)
 if not exist "%OBJ%" mkdir "%OBJ%"
 if not exist "%VMDIR%" mkdir "%VMDIR%"
 set "FILES="
@@ -100,7 +90,6 @@ call :cc ..\cgame_common\oe_game.c || (popd & exit /b 1)
 for %%f in (*.c) do (
 	call :cc %%f || (popd & exit /b 1)
 )
-if defined DLCDEF call :cc ..\cgame_oe2_DLC01\quest.c || (popd & exit /b 1)
 call :cc ..\cgame_common\brew_shim.c || (popd & exit /b 1)
 call :cc ..\cgame_common\oe_hw.c || (popd & exit /b 1)
 call :cc ..\cgame_common\oe_options.c || (popd & exit /b 1)
@@ -119,7 +108,7 @@ exit /b 0
 rem ---- :cc <source> ----------------------------------------------------------
 :cc
 set "ASMF=%OBJ%\%~n1.asm"
-"%LCC%" -Wf-unsigned_char=1 -DQ3_VM %DLCDEF% -Dinline= -I../cgame_common/vmlibc -I../cgame_common -o "%ASMF%" "%~1" 2> "%OBJ%\%~n1.err"
+"%LCC%" -Wf-unsigned_char=1 -DQ3_VM -Dinline= -I../cgame_common/vmlibc -I../cgame_common -o "%ASMF%" "%~1" 2> "%OBJ%\%~n1.err"
 if errorlevel 1 (
 	type "%OBJ%\%~n1.err"
 	echo build_qvm.cmd : error : q3lcc failed on %~1

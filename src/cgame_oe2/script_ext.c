@@ -886,10 +886,6 @@ int ScriptThread_executeExtCommand(ScriptThread *thread, ScriptFrame *frame, int
 	case OE2_OP_DLC_NOTICE:
 		/* Canvas shows this announcement when the level's startup scripts and dialogs finish. */
 		return SCRIPT_NOT_RUN;
-#ifdef OE2_DLC01
-	case OE2_DLC01_ACTION:
-		return Dlc01_RunAction(thread, arg);
-#endif
 
 	default:
 		break;

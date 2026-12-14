@@ -86,6 +86,10 @@ int trap_HwFreeView(int *view)
 {
 	return (int)oe_syscall(OE_TRAP_HW_FREEVIEW, view);
 }
+int trap_FreePose(int enabled, int reset)
+{
+	return (int)oe_syscall(OE_TRAP_FREE_POSE, enabled, reset);
+}
 int trap_FreeMove(oeFreeMove_t *move)
 {
 	return (int)oe_syscall(OE_TRAP_FREE_MOVE, move);

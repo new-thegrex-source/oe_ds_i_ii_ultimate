@@ -11,6 +11,9 @@
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
+#include "dxrt_wall_relief.h"
+#include "dxrt_wall_models.h"
+#include "dxrt_sky_portal.h"
 
 namespace {
 
@@ -20,6 +23,12 @@ const int kMaxProcVerts = 4 * 1024 * 1024;
 const int kMaxProcIndexes = 12 * 1024 * 1024;
 static std::unordered_map<std::string, std::string> s_id4DiffuseMaps, s_id4NormalMaps, s_id4HeightMaps;
 static std::unordered_set<std::string> s_id4CutoutMaterials;
+static std::unordered_set<std::string> s_id4SelfLitSurfaces;
+static std::unordered_map<std::string, std::string> s_id4FurMaterials;
+static std::unordered_map<std::string, WallRelief::Profile> s_wallRelief;
+static std::unordered_map<std::string, SkyPortal::Binding> s_skyPortals;
+static std::unordered_map<std::string, DxrtSkyLight> s_skyLights;
+static DxrtSkyLight s_worldSkyLight;
 using Id4MaterialMaps = std::array<std::string, 4>;
 using Id4MaterialTile = std::array<float, 4>;
 static std::unordered_map<std::string, Id4MaterialMaps> s_id4MaterialMaps;
@@ -245,6 +254,42 @@ static std::string WithProcExtension(const char* name) {
 	return path;
 }
 
+static std::string MaterialKey(std::string path) {
+	for (char& c : path) {
+		if (c == '\\') c = '/';
+		else if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+	}
+	return path;
+}
+
+static std::string ImageKey(const std::string& path) {
+	std::string key = MaterialKey(path);
+	if (key.size() >= 4 && key.compare(key.size() - 4, 4, ".png") == 0) key.resize(key.size() - 4);
+	return key;
+}
+
+static bool ReadSkyLight(const std::vector<std::string>& tokens, size_t first, DxrtSkyLight& light) {
+	if (first + 6 > tokens.size()) return false;
+	float values[6];
+	for (size_t i = 0; i < 6; ++i) {
+		const char* start = tokens[first + i].c_str();
+		char* end = nullptr;
+		values[i] = std::strtof(start, &end);
+		if (end == start || *end || !std::isfinite(values[i])) return false;
+	}
+	if (std::fabs(values[1]) > 90 || values[2] < 0 || values[2] >= 90 ||
+	    values[3] < 0 || values[4] < 0 || values[5] < 0) return false;
+	constexpr float radians = 0.01745329252f;
+	const float azimuth = std::remainder(values[0], 360.0f) * radians, elevation = values[1] * radians;
+	light.direction[0] = std::cos(elevation) * std::cos(azimuth);
+	light.direction[1] = std::cos(elevation) * std::sin(azimuth);
+	light.direction[2] = std::sin(elevation);
+	light.diskSlope = std::tan(values[2] * radians);
+	std::copy(values + 3, values + 6, light.irradiance);
+	light.strength = 1;
+	return true;
+}
+
 static void IndexId4MaterialScript(const char* qpath) {
 	if (!qpath || !qpath[0]) return;
 	void* buffer = nullptr;
@@ -257,14 +302,38 @@ static void IndexId4MaterialScript(const char* qpath) {
 	FS_FreeFile(buffer);
 	for (size_t i = 0; i + 1 < tokens.size(); ++i) {
 		if (tokens[i + 1] != "{") continue;
-		const std::string name = tokens[i];
+		const std::string name = MaterialKey(tokens[i]);
 		int depth = 1;
 		size_t j = i + 2;
-		std::string diffuseMap, ordinaryMap;
+		std::string diffuseMap, ordinaryMap, emissionMap;
 		for (; j < tokens.size() && depth > 0; ++j) {
 			if (tokens[j] == "{") { ++depth; continue; }
 			if (tokens[j] == "}") { --depth; continue; }
 			if (depth <= 0 || j + 1 >= tokens.size()) continue;
+			if (depth == 1 && tokens[j] == "furSheen") s_id4FurMaterials.try_emplace(name);
+			if (depth == 1 && tokens[j] == "furCoverageMap") s_id4FurMaterials[name] = tokens[j + 1];
+			if (depth == 1 && tokens[j] == "wallRelief") {
+				if (WallRelief::ReadPatch(tokens, j + 1, s_wallRelief[ImageKey(name)])) j += 12;
+				else ri.Printf(PRINT_WARNING, "DXRT: invalid wallRelief in %s (%s)\n", qpath, name.c_str());
+				continue;
+			}
+			if (depth == 1 && tokens[j] == "skyDirectionalLight") {
+				DxrtSkyLight light;
+				if (ReadSkyLight(tokens, j + 1, light)) {
+					s_skyLights[ImageKey(name)] = light;
+					j += 6;
+				} else ri.Printf(PRINT_WARNING, "DXRT: invalid skyDirectionalLight in %s (%s)\n", qpath, name.c_str());
+				continue;
+			}
+			if (depth == 1 && tokens[j] == "skyPortal" && j + 2 < tokens.size()) {
+				char* end = nullptr;
+				const float fraction = std::strtof(tokens[j + 2].c_str(), &end);
+				if (!*end && fraction > 0 && fraction <= 1) {
+					s_skyPortals[ImageKey(name)] = {tokens[j + 1], fraction};
+					j += 2;
+				} else ri.Printf(PRINT_WARNING, "DXRT: invalid skyPortal in %s (%s)\n", qpath, name.c_str());
+				continue;
+			}
 			if (depth == 1)
 				for (size_t channel = 0; channel < 4; ++channel)
 					if (tokens[j] == materialMapKeywords[channel])
@@ -272,10 +341,14 @@ static void IndexId4MaterialScript(const char* qpath) {
 			if (tokens[j] == "heightmap") s_id4HeightMaps[name] = tokens[j + 1];
 			if (tokens[j] == "bumpmap") s_id4NormalMaps[name] = tokens[j + 1];
 			if (tokens[j] == "alphaTest") s_id4CutoutMaterials.insert(name);
+			if (depth == 1 && tokens[j] == "emissivemap") emissionMap = tokens[j + 1];
 			if (tokens[j] == "diffusemap" && diffuseMap.empty()) diffuseMap = tokens[j + 1];
 			else if (tokens[j] == "map" && ordinaryMap.empty()) ordinaryMap = tokens[j + 1];
 		}
 		if (!diffuseMap.empty() || !ordinaryMap.empty()) s_id4DiffuseMaps[name] = diffuseMap.empty() ? ordinaryMap : diffuseMap;
+		// Flame and spell meshes use the same image for their colour and emission.
+		if (!emissionMap.empty() && MaterialKey(emissionMap) == MaterialKey(diffuseMap))
+			s_id4SelfLitSurfaces.insert(name);
 		i = j > i ? j - 1 : i;
 	}
 }
@@ -298,10 +371,35 @@ static void EnsureId4MaterialScriptsIndexed() {
 	}
 }
 
-static std::string ResolveId4DiffuseMap(const std::string& materialName) {
+static std::string ResolveId4DiffuseMap(const std::string& materialName, const std::string& materialKey) {
 	EnsureId4MaterialScriptsIndexed();
-	std::unordered_map<std::string, std::string>::const_iterator found = s_id4DiffuseMaps.find(materialName);
+	const auto found = s_id4DiffuseMaps.find(materialKey);
 	return found == s_id4DiffuseMaps.end() ? materialName : found->second;
+}
+
+static std::map<std::string, Id4MaterialTile> RegisterWorldSkies(const dxrtId4World_t& world) {
+	std::map<std::string, Id4MaterialTile> tiles;
+	EnsureId4MaterialScriptsIndexed();
+	if (s_skyPortals.empty()) return tiles;
+	// Reserve the skies used by this map before large HD material maps fill the atlas.
+	for (const auto& model : world.models) {
+		for (const auto& surface : model.surfaces) {
+			const auto diffuse = ResolveId4DiffuseMap(surface.material, MaterialKey(surface.material));
+			const auto sky = s_skyPortals.find(ImageKey(diffuse));
+			if (sky == s_skyPortals.end()) continue;
+			const auto& path = sky->second.atlas;
+			auto [it, added] = tiles.try_emplace(path, Id4MaterialTile{});
+			if (!added) continue;
+			auto& rect = it->second;
+			DXRT_RegisterWorldTexture(path.c_str(), path.c_str());
+			GL_FindMegaTile(path.c_str(), rect[0], rect[1], rect[2], rect[3]);
+			if (rect[0] < 0 || rect[2] <= 0 || rect[2] * 2 != rect[3] * 3) {
+				ri.Printf(PRINT_WARNING, "DXRT: missing or invalid 3x2 sky atlas %s\n", path.c_str());
+				rect = {};
+			}
+		}
+	}
+	return tiles;
 }
 
 static bool ResolveDsWorldTexture(const std::string& material, const std::string& diffuse, refDsTexture_t& texture) {
@@ -326,6 +424,52 @@ static std::string DsMaterialMap(const refDsTexture_t* texture, const char* suff
 }
 
 } // namespace
+
+bool DXRT_ModelMaterial(const char* shader, dxrVertex_t& layout) {
+	EnsureId4MaterialScriptsIndexed();
+	const auto materialKey = MaterialKey(shader);
+	const auto diffuse = s_id4DiffuseMaps.find(materialKey);
+	if (diffuse == s_id4DiffuseMaps.end()) return false;
+	auto loadTile = [](const std::string& path, float tile[4]) {
+		DXRT_RegisterWorldTexture(path.c_str(), path.c_str());
+		GL_FindMegaTile(path.c_str(), tile[0], tile[1], tile[2], tile[3]);
+		return tile[0] >= 0 && tile[2] > 0;
+	};
+	if (!loadTile(diffuse->second, layout.vtinfo)) return false;
+	if (s_id4SelfLitSurfaces.count(materialKey)) {
+		layout.st[2] = -9.f;
+		return true;
+	}
+	const auto bump = s_id4NormalMaps.find(materialKey), height = s_id4HeightMaps.find(materialKey);
+	const bool hasBump = bump != s_id4NormalMaps.end() && loadTile(bump->second, layout.tangent);
+	const bool hasHeight = height != s_id4HeightMaps.end() && loadTile(height->second, layout.binormal);
+	if (hasBump) layout.st[2] = hasHeight ? -5.f : -4.f;
+	else if (hasHeight) layout.st[2] = -6.f;
+	// As on mapped world surfaces, the integer selects the maps and the fraction the finish.
+	const auto fur = s_id4FurMaterials.find(materialKey);
+	if (fur != s_id4FurMaterials.end()) {
+		layout.st[2] = (hasBump ? layout.st[2] : -8.f) + 0.125f;
+		if (!hasBump && !fur->second.empty()) loadTile(fur->second, layout.binormal);
+	}
+	if (materialKey == "models/oe2hd/tree/canopy" || materialKey == "models/oe2hd/tree/leaves" ||
+	    materialKey == "models/oe2hd/tree/spray")
+		layout.st[2] = std::floor(layout.st[2]) + .625f;
+	const auto maps = s_id4MaterialMaps.find(materialKey);
+	if (maps != s_id4MaterialMaps.end()) {
+		const std::string key = std::string("*md3Material/") + shader;
+		auto& tile = layout.materialTile;
+		GL_FindMegaTile(key.c_str(), tile[0], tile[1], tile[2], tile[3]);
+		if (tile[2] <= 0) {
+			const auto& images = maps->second;
+			const char* paths[] = {images[0].c_str(), images[1].c_str(), images[2].c_str(), images[3].c_str()};
+			if (!DXRT_RegisterWorldMaterialMaps(key.c_str(), paths, tile, nullptr, true)) memset(tile, 0, sizeof(tile));
+			if (materialKey == "models/oe2hd/tree/bark" || materialKey == "models/oe2hd/tree/spray")
+				ri.Printf(PRINT_DEVELOPER, "DXRT: %s normal=%d height=%d packed RMS/AO=%dx%d\n",
+					shader, int(hasBump), int(hasHeight), int(tile[2]), int(tile[3]));
+		}
+	}
+	return true;
+}
 
 bool DXRT_ParseIdTech4Proc(const char* data, size_t length, dxrtId4World_t* world, std::string* error) {
 	if (error) error->clear();
@@ -413,6 +557,7 @@ std::string ReadId4MapEntities(const char* data, size_t size) {
 }
 
 #include "dxrt_kvant_grass.inc"
+#include "dxrt_dark_forest.inc"
 
 static std::vector<DxrtWallSpan> oe2Walls;
 static std::vector<DxrtWallSpan> lowWalls;
@@ -431,6 +576,8 @@ const std::vector<DxrtWallSpan>& DXRT_Oe2Walls() {
 }
 
 void DXRT_ClearIdTech4Lighting() {
+	darkForest = {};
+	s_worldSkyLight = {};
     oe2Walls.clear();
     lowWalls.clear();
     lowWorld = nullptr;
@@ -454,8 +601,20 @@ bool DXRT_IdTech4LightingActive() {
 		ri.Cvar_Get("r_id4RayLighting", "1", CVAR_ARCHIVE)->integer != 0;
 }
 
+DxrtSkyLight DXRT_WorldSkyLight() {
+	if (!s_worldSkyLight.strength || !DXRT_IdTech4LightingActive()) return {};
+	auto light = s_worldSkyLight;
+	const float strength = ri.Cvar_Get("r_oeSkyLight", "1", CVAR_ARCHIVE)->value;
+	light.strength = std::isfinite(strength) && strength > 0 ? strength : 0;
+	return light;
+}
+
 bool DXRT_WorldSpriteDepth() {
 	return id4WorldSpriteDepth && DXRT_IdTech4LightingActive();
+}
+
+float DXRT_SceneExposure() {
+	return DXRT_IdTech4LightingActive() && (tr.dxr_refdef.rdflags & RDF_OEDS_RTX_LIGHTS) ? 1.0f : 3.5f;
 }
 
 void DXRT_SubmitIdTech4Lights() {
@@ -467,6 +626,7 @@ void DXRT_SubmitIdTech4Lights() {
 }
 
 void DXRT_LoadWorldIdTech4Proc(const char* name) {
+	s_worldSkyLight = {};
 	if (!name || !name[0]) return;
 	void* buffer = nullptr;
 	int length = FS_ReadFile(name, &buffer);
@@ -502,14 +662,22 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 	 * original material name available for the material-system phase. */
 	dxrMesh_t* mesh = new dxrMesh_t();
 	std::vector<dxrVertex_t> cutoutVertices;
+	std::vector<dxrVertex_t> wallDetails;
+	size_t reliefVertexCount = 0;
+	WallModels::Cache wallModels;
+	int modeledTriangles=0;
 	mesh->alphaSurface = qfalse;
 	mesh->startSceneVertex = (int)sceneVertexes.size();
 	mesh->numSceneVertexes = 0;
 	int numBumpSurfaces = 0, numHeightSurfaces = 0, numDsHdSurfaces = 0;
 	std::map<Id4MaterialMaps, Id4MaterialTile> materialTiles;
+	const auto skyTiles = RegisterWorldSkies(world);
+	if (!Q_stricmp(actualName.c_str(), "maps/oe2_2004.proc") || !Q_stricmp(actualName.c_str(), "maps/oe2_2002.proc"))
+		PrepareDarkForest(world, skyTiles, actualName.substr(0, actualName.size()-5) + ".forest");
+	int skyTriangles = 0;
 	int numPbrSurfaces = 0;
-	const bool brew2 = actualName.find("maps/oe2_")==0;
-	const bool oe2Ceiling = brew2 || templateName.rfind("oe2_",0)==0;
+	const bool brew2 = actualName.find("maps/oe2_") == 0;
+	const bool oe2Ceiling = brew2 || templateName.rfind("oe2_", 0) == 0;
 	GrassBuilder grass;
     bool hasUpperTier = false;
     int numSurfaces = 0;
@@ -518,9 +686,19 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 		const dxrtId4Model_t& model = world.models[m];
 		for (size_t s = 0; s < model.surfaces.size(); ++s) {
 			const dxrtId4Surface_t& surface = model.surfaces[s];
+			if (surface.indexes.empty()) continue;
 			float tile[4] = { -1.0f, 0.0f, 0.0f, 0.0f };
-			const std::string diffuseMap = ResolveId4DiffuseMap(surface.material);
-			const bool cutout = s_id4CutoutMaterials.count(surface.material) != 0;
+			const auto materialKey = MaterialKey(surface.material);
+			const std::string diffuseMap = ResolveId4DiffuseMap(surface.material, materialKey);
+			const bool cutout = s_id4CutoutMaterials.count(materialKey) != 0;
+			const auto imageKey = ImageKey(diffuseMap);
+			const auto relief = s_wallRelief.find(imageKey);
+			const auto sky = s_skyPortals.find(imageKey);
+			const auto atlas = sky != s_skyPortals.end() ? skyTiles.find(sky->second.atlas) : skyTiles.end();
+			const auto* skyTile = atlas != skyTiles.end() && atlas->second[2] > 0 ? &atlas->second : nullptr;
+			const auto light = skyTile ? s_skyLights.find(ImageKey(atlas->first)) : s_skyLights.end();
+			const bool twoSidedWall = materialKey.compare(0, 18, "textures/oe2/tile_") == 0;
+			const auto* wallModel = cutout ? nullptr : WallModels::Find(wallModels,diffuseMap);
             const char* textureName = diffuseMap.c_str() + (diffuseMap.find_last_of('/') + 1);
             const char floorPrefix[] = "Textures/FTEXELS_HD/";
             const bool floorTexture = !_strnicmp(diffuseMap.c_str(), floorPrefix, sizeof(floorPrefix) - 1);
@@ -542,15 +720,16 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 				if (tile[0] >= 0 && tile[2] > 0) ++numDsHdSurfaces;
 				else ds = nullptr;
 			}
-			if (!ds) {
+			const bool fullSky = skyTile && sky->second.upperFraction == 1;
+			if (!ds && !fullSky) {
 				DXRT_RegisterWorldTexture(diffuseMap.c_str(), diffuseMap.c_str());
 				GL_FindMegaTile(diffuseMap.c_str(), tile[0], tile[1], tile[2], tile[3]);
 			}
 			float heightTile[4] = {-1, -1, 0, 0};
-			const auto height = s_id4HeightMaps.find(surface.material);
+			const auto height = s_id4HeightMaps.find(materialKey);
 			const std::string heightImage = DsMaterialMap(ds, "_height",
 				height == s_id4HeightMaps.end() ? "" : height->second);
-			if (!heightImage.empty() && (ri.FS_ReadFile)(heightImage.c_str(), nullptr) > 0) {
+			if (!fullSky && !heightImage.empty() && (ri.FS_ReadFile)(heightImage.c_str(), nullptr) > 0) {
 				const bool padding = ds && heightImage != (height == s_id4HeightMaps.end() ? "" : height->second);
 				const std::string key = padding ? "*dsWorld/" + heightImage : heightImage;
 				DXRT_RegisterWorldTexture(key.c_str(), heightImage.c_str(), padding ? ds : nullptr);
@@ -559,10 +738,10 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
             const bool hasHeight = heightTile[0]>=0 && heightTile[2]>0 && heightTile[3]>0;
             if (hasHeight) ++numHeightSurfaces;
             float bumpTile[4] = {-1, -1, 0, 0};
-			const auto bump = s_id4NormalMaps.find(surface.material);
+			const auto bump = s_id4NormalMaps.find(materialKey);
 			const std::string bumpImage = DsMaterialMap(ds, "_norm",
 				bump == s_id4NormalMaps.end() ? "" : bump->second);
-			if (!bumpImage.empty() && (ri.FS_ReadFile)(bumpImage.c_str(), nullptr) > 0) {
+			if (!fullSky && !bumpImage.empty() && (ri.FS_ReadFile)(bumpImage.c_str(), nullptr) > 0) {
 				const bool padding = ds && bumpImage != (bump == s_id4NormalMaps.end() ? "" : bump->second);
 				const std::string key = padding ? "*dsWorld/" + bumpImage : bumpImage;
 				DXRT_RegisterWorldTexture(key.c_str(), bumpImage.c_str(), padding ? ds : nullptr, padding);
@@ -571,14 +750,14 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
             const bool hasTile = tile[0] >= 0.0f && tile[1] >= 0.0f && tile[2] > 0.0f && tile[3] > 0.0f;
 			if (bumpTile[0]>=0 && bumpTile[2]>0) ++numBumpSurfaces;
 			Id4MaterialTile materialTile{};
-			const auto maps = s_id4MaterialMaps.find(surface.material);
+			const auto maps = s_id4MaterialMaps.find(materialKey);
 			Id4MaterialMaps dsImages{};
 			constexpr const char* dsSuffixes[] = {"_roughness", "_metallic", "_specular", "_ao"};
 			for (unsigned i = 0; i < dsImages.size(); ++i)
 				dsImages[i] = DsMaterialMap(ds, dsSuffixes[i], "");
 			const bool dsChannels = std::all_of(dsImages.begin(), dsImages.end(),
 				[](const std::string& path) { return !path.empty(); });
-			if (dsChannels || maps != s_id4MaterialMaps.end()) {
+			if (!fullSky && (dsChannels || maps != s_id4MaterialMaps.end())) {
 				const auto& images = dsChannels ? dsImages : maps->second;
 				auto [cached, inserted] = materialTiles.try_emplace(images, Id4MaterialTile{});
 				if (inserted) {
@@ -594,9 +773,10 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 			}
 			++numSurfaces;
 			for (size_t ix = 0; ix + 2 < surface.indexes.size(); ix += 3) {
-				if (grassCoverage != GrassCoverage::None)
+				dxrVertex_t original[3];
+				if (grassCoverage != GrassCoverage::None && (darkForest.trees.empty() || surface.vertices[surface.indexes[ix]].xyz[2] >= 0))
 					grass.AddFloorTriangle(surface.vertices[surface.indexes[ix]], surface.vertices[surface.indexes[ix + 1]],
-						surface.vertices[surface.indexes[ix + 2]], grassCoverage);
+						surface.vertices[surface.indexes[ix + 2]], grassCoverage, materialKey == "textures/oe2/flat_215" && !darkForest.trees.empty());
 				for (int corner = 0; corner < 3; ++corner) {
 					const dxrtId4Vertex_t& src = surface.vertices[(size_t)surface.indexes[ix + corner]];
 					dxrVertex_t dst = {};
@@ -614,47 +794,97 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
                         memcpy(dst.binormal,heightTile,sizeof(heightTile));
                     }
                     // Hit.hlsl uses the fractional part of st.z for the Id4 surface finish.
-                    if (brew2 && floorTexture && src.normal[2] > 0.95f) dst.st[2] += 0.75f;
+                    if (brew2 && floorTexture && src.normal[2] > 0.95f)
+                        dst.st[2] += materialKey == "textures/oe2/flat_215" && !darkForest.trees.empty() ? .8125f : .75f;
                     else if (brew2 && wood) dst.st[2] += 0.25f;
                     else if (brew2 && bandedStone) dst.st[2] += 0.875f;
                     else if (brew2 && masonry) dst.st[2] += 0.50f;
                     if (hasTile) memcpy(dst.vtinfo, tile, sizeof(tile));
 					else { dst.vtinfo[0] = -1.0f; dst.vtinfo[1] = dst.vtinfo[2] = dst.vtinfo[3] = 0.0f; }
-					if (cutout) {
-						cutoutVertices.push_back(dst);
-					} else {
-						sceneVertexes.push_back(dst);
-						mesh->meshTriVertexes.push_back(dst);
-						++mesh->numSceneVertexes;
-					}
+					original[corner]=dst;
 				}
-				if (!cutout && oe2Ceiling && ix%6==0) {
-                    const auto* t=&sceneVertexes[sceneVertexes.size()-3];
+				if (!cutout && !fullSky && oe2Ceiling && ix%6==0) {
+                    const auto* t=original;
                     float dx=t[1].xyz[0]-t[0].xyz[0],dy=t[1].xyz[1]-t[0].xyz[1];
-                    if (std::fabs(t[0].normal[2])<0.01f && dx*dx+dy*dy>0 && t[2].xyz[2]>t[0].xyz[2])
-                        oe2Walls.push_back({t[0].xyz[0],t[0].xyz[1],dx,dy,t[0].xyz[2],t[2].xyz[2]});
+                    if (std::fabs(t[0].normal[2])<0.01f && dx*dx+dy*dy>0 && t[2].xyz[2]>t[0].xyz[2]) {
+                        float high=t[2].xyz[2];
+                        if (skyTile && t[0].st[1]==1 && t[2].st[1]==0)
+                            high -= (high-t[0].xyz[2])*sky->second.upperFraction;
+                        oe2Walls.push_back({t[0].xyz[0],t[0].xyz[1],dx,dy,t[0].xyz[2],high});
+                    }
                 }
-                ++numTriangles;
+				if (wallModel && WallModels::Stamp(*wallModel,original,twoSidedWall,wallDetails)) {
+					++modeledTriangles;
+					continue;
+				}
+				const auto append = [&](const dxrVertex_t* triangle, bool isSky) {
+					if (isSky) {
+						// A sky query must terminate on this atlas. A miss or another sky is dark.
+						if (!s_worldSkyLight.strength && light != s_skyLights.end()) {
+							s_worldSkyLight = light->second;
+							std::copy_n(skyTile->begin(), 2, s_worldSkyLight.atlasOrigin);
+							ri.Printf(PRINT_DEVELOPER, "DXRT: directional sky light from %s\n", atlas->first.c_str());
+						}
+						for (int k = 0; k < 3; ++k) {
+							auto vertex = triangle[k];
+							vertex.st[2] = SkyPortal::surfaceTag;
+							std::copy(skyTile->begin(), skyTile->end(), vertex.vtinfo);
+							cutoutVertices.push_back(vertex);
+						}
+						++skyTriangles;
+					} else if (cutout) cutoutVertices.insert(cutoutVertices.end(), triangle, triangle + 3);
+					else {
+						sceneVertexes.insert(sceneVertexes.end(), triangle, triangle + 3);
+						mesh->meshTriVertexes.insert(mesh->meshTriVertexes.end(), triangle, triangle + 3);
+						mesh->numSceneVertexes += 3;
+					}
+					++numTriangles;
+				};
+				if (skyTile) {
+					SkyPortal::Split(original, sky->second.upperFraction, append);
+					continue;
+				}
+				append(original, false);
+				if (!cutout && relief != s_wallRelief.end() && reliefVertexCount < 1500000) {
+					const size_t before = wallDetails.size();
+					WallRelief::Stamp(relief->second, original, wallDetails, twoSidedWall);
+					reliefVertexCount += wallDetails.size() - before;
+				}
 			}
 		}
 	}
-	if (mesh->numSceneVertexes <= 0) {
+	if (mesh->numSceneVertexes <= 0 && wallDetails.empty() && cutoutVertices.empty()) {
 		delete mesh;
 		ri.Printf(PRINT_WARNING, "DXRT: id Tech 4 render world '%s' has no indexed triangles\n", actualName.c_str());
 		return;
 	}
 	if (dxrMeshList.empty()) dxrMeshList.push_back(mesh);
 	else dxrMeshList[0] = mesh;
+	const size_t plainVertexCount=mesh->meshTriVertexes.size();
+	if (modeledTriangles) ri.Printf(PRINT_DEVELOPER,"DXRT: replaced %d source wall triangles with MD3 tiles\n",modeledTriangles);
+	if (skyTriangles) ri.Printf(PRINT_DEVELOPER, "DXRT: %d unlit sky portal triangles\n", skyTriangles);
+	sceneVertexes.insert(sceneVertexes.end(),wallDetails.begin(),wallDetails.end());
+	mesh->meshTriVertexes.insert(mesh->meshTriVertexes.end(),wallDetails.begin(),wallDetails.end());
+	mesh->numSceneVertexes+=(int)wallDetails.size();
+	numTriangles+=(int)wallDetails.size()/3;
+	if (!wallDetails.empty())
+		ri.Printf(PRINT_DEVELOPER,"DXRT: %u wall-relief triangles\n",(unsigned)(wallDetails.size()/3));
 	if (hasUpperTier) {
 		ri.Printf(PRINT_DEVELOPER,"DXRT: prepared 64-unit gameplay ceiling for '%s'\n",actualName.c_str());
 		lowWorld = new dxrMesh_t();
 		lowWorld->alphaSurface = mesh->alphaSurface;
 		lowWorld->startSceneVertex = (int)sceneVertexes.size();
-		for (auto vertex : mesh->meshTriVertexes) {
-			vertex.xyz[2] = std::fmin(vertex.xyz[2], 64.0f);
-			sceneVertexes.push_back(vertex);
+		for (size_t t=0;t<mesh->meshTriVertexes.size();t+=3) {
+			const auto* tri=&mesh->meshTriVertexes[t];
+			// Projecting bevels from the upper storey onto the low ceiling creates coplanar slivers.
+			if (t>=plainVertexCount && tri[0].xyz[2]>=64.f && tri[1].xyz[2]>=64.f && tri[2].xyz[2]>=64.f) continue;
+			for (int k=0;k<3;k++) {
+				auto vertex=tri[k];
+				vertex.xyz[2]=std::fmin(vertex.xyz[2],64.f);
+				sceneVertexes.push_back(vertex);
+			}
 		}
-		lowWorld->numSceneVertexes = mesh->numSceneVertexes;
+		lowWorld->numSceneVertexes = (int)sceneVertexes.size()-lowWorld->startSceneVertex;
 		dxrMeshList.push_back(lowWorld);
 		for (auto wall : oe2Walls) {
 			wall.high = std::fmin(wall.high, 64.0f);
@@ -668,7 +898,8 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 			cutouts->startSceneVertex = (int)sceneVertexes.size();
 			cutouts->numSceneVertexes = (int)vertices.size();
 			for (auto vertex : vertices) {
-				if (low) vertex.xyz[2] = std::fmin(vertex.xyz[2], 64.0f);
+				if (low && (darkForest.trees.empty() || vertex.st[2] != SkyPortal::surfaceTag))
+					vertex.xyz[2] = std::fmin(vertex.xyz[2], 64.0f);
 				sceneVertexes.push_back(vertex);
 			}
 			dxrMeshList.push_back(cutouts);
@@ -678,6 +909,7 @@ void DXRT_LoadWorldIdTech4Proc(const char* name) {
 		if (lowWorld) lowCutoutWorld = appendCutouts(cutoutVertices, true);
 	}
 	grass.Finish();
+	if (!darkForest.trees.empty()) BuildForestMeshes();
 	ri.Printf(PRINT_ALL, "DXRT: id Tech 4 .proc '%s': models=%d surfaces=%d triangles=%d areas=%d portals=%d nodes=%d\n",
 		actualName.c_str(), (int)world.models.size(), numSurfaces, numTriangles,
 		world.numAreas, (int)world.portals.size(), (int)world.areaNodes.size());

@@ -16,6 +16,7 @@
  * FTEXELS.txt       drawn on the GPU from path, again any size. The game's own
  *                   renderer and rules keep the original texels.
  * sprite2model.txt  "SPRITE193=models/path.md3": replace a world sprite with an MD3.
+ * Model mappings merge per sprite across the active search paths.
  *
  * Lines starting with //, # or ; are comments. The files are read again when a
  * game starts and when fs_usepk3 changes. Also here: oe_useidtech3fonts 1
@@ -89,20 +90,21 @@ static void OE_ResTrim( char *s ) {
 	}
 }
 
-/* "key=value" lines of file into l; keyOf turns a key into a number (-1: skip it) */
-static void OE_ResReadList( const char *file, overrideList_t *l, int ( *keyOf )( const char *key ) ) {
-	char *text, *p, *line, *eq;
-	int len;
+typedef struct {
+	const char *file;
+	overrideList_t *list;
+	int (*keyOf)(const char *);
+	qboolean layered;
+} overrideReader_t;
 
-	OE_ResFreeList( l );
-	len = FS_ReadFile( file, (void **)&text );
-	if ( len <= 0 || !text ) {
-		return;
-	}
-	l->list = Z_Malloc( MAX_OVERRIDES * sizeof( override_t ) );
-	for ( p = text; *p && l->count < MAX_OVERRIDES; ) {
+static void OE_ResParseList( char *text, void *context ) {
+	const overrideReader_t *reader = context;
+	overrideList_t *l = reader->list;
+	char *p, *line, *eq;
+	if (!l->list) l->list = Z_Malloc(MAX_OVERRIDES * sizeof(override_t));
+	for ( p = text; *p; ) {
 		char key[MAX_QPATH], value[MAX_QPATH];
-		int k;
+		int k, i;
 		line = p;
 		while ( *p && *p != '\n' && *p != '\r' ) {
 			p++;
@@ -128,16 +130,33 @@ static void OE_ResReadList( const char *file, overrideList_t *l, int ( *keyOf )(
 		if ( !key[0] || !value[0] ) {
 			continue;
 		}
-		k = keyOf( key );
+		k = reader->keyOf( key );
 		if ( k < 0 ) {
-			Com_Printf( S_COLOR_YELLOW "%s: no resource \"%s\" in the game\n", file, key );
+			Com_Printf( S_COLOR_YELLOW "%s: no resource \"%s\" in the game\n", reader->file, key );
 			continue;
 		}
-		l->list[l->count].key = k;
-		Q_strncpyz( l->list[l->count].path, value, sizeof( l->list[0].path ) );
-		l->count++;
+		i = l->count;
+		if (reader->layered) {
+			for (i = 0; i < l->count && l->list[i].key != k; ++i) {}
+		}
+		if (i >= MAX_OVERRIDES) continue;
+		if (i == l->count) l->count++;
+		l->list[i].key = k;
+		Q_strncpyz( l->list[i].path, value, sizeof( l->list[i].path ) );
 	}
-	FS_FreeFile( text );
+}
+
+/* "key=value" lines of file into l; keyOf turns a key into a number (-1: skip it) */
+static void OE_ResReadList( const char *file, overrideList_t *l, int ( *keyOf )( const char *key ) ) {
+	overrideReader_t reader = {file, l, keyOf, l == &spriteModels || l == &dsSpriteModels};
+	OE_ResFreeList(l);
+	if (reader.layered) {
+		FS_ReadTextLayers(file, OE_ResParseList, &reader);
+	} else {
+		char *text = NULL;
+		if (FS_ReadFile(file, (void **)&text) > 0) OE_ResParseList(text, &reader);
+		if (text) FS_FreeFile(text);
+	}
 	if ( l->count ) {
 		Com_Printf( "%s: %d replacement%s\n", file, l->count, l->count == 1 ? "" : "s" );
 	}
@@ -199,18 +218,12 @@ static void OE_ClearHdSprites(void){
     memset(hdSprites,0,sizeof(hdSprites));hdSpriteStamp=0;
 }
 int OE_HdSprite(const oeHdSprite_t *cmd,unsigned short *dst){
-    const qboolean dlcBreath = (cmd->source >> 24) == OE_HWSRC_DLC01_BREATH;
-    const int frame = cmd->source & 0xffffff;
     const char *path;
     int i,slot=0;
     hdSpriteCache_t *cache;
-    if (dlcBreath) {
-        if (frame > 1 || Q_stricmp(FS_DlcModuleName(), "cgame_oe2_DLC01")) return 0;
-        path = frame ? "Textures/DLC01/OE1/Dragon/SPRITE267.png" :
-                       "Textures/DLC01/OE1/Dragon/SPRITE266.png";
-    } else {
-        path = OE_TexelOverride(cmd->source);
-    }
+    if ((cmd->source >> 24) >= OE_HWSRC_WAND_VIEW && (cmd->source >> 24) <= OE_HWSRC_HANDS_VIEW)
+        return CL_HwQueueViewWeapon(cmd);
+    path = OE_TexelOverride(cmd->source);
     if (!path || !path[0]) return 0;
     for(i=0;i<16;i++){
         if(hdSprites[i].source==cmd->source){slot=i;break;}
@@ -372,11 +385,28 @@ const char *OE_SpriteModelOverride( int source ) {
 	}
 }
 
-void OE_RegisterSpriteModelOverrides( qhandle_t (*registerModel)(const char *) ) {
-	int i;
-	for ( i = 0; i < spriteModels.count; i++ ) {
-		registerModel( spriteModels.list[i].path );
+void OE_RegisterSpriteModelOverrides( qhandle_t (*registerModel)(const char *), qboolean includeDs ) {
+	const overrideList_t *lists[] = { &spriteModels, &dsSpriteModels };
+	const char *seen[2 * MAX_OVERRIDES];
+	int list, i, j, count = 0;
+	for (list = 0; list < (includeDs ? 2 : 1); ++list) {
+		for (i = 0; i < lists[list]->count; ++i) {
+			const override_t *entry = &lists[list]->list[i];
+			if (list == 1 && OE_ResLookup(&spriteModels, entry->key)) continue;
+			for (j = 0; j < count; ++j) {
+				if (!Q_stricmp(seen[j], entry->path)) break;
+			}
+			if (j != count) continue;
+			seen[count++] = entry->path;
+			registerModel(entry->path);
+		}
 	}
+}
+
+void OE_PreloadWallModels(void (*registerImage)(const char *)) {
+	const overrideList_t *lists[]={&texelOverrides[OE_HWSRC_WALL],&mapWalls};
+	int j,i;
+	for (j=0;j<2;j++) for (i=0;i<lists[j]->count;i++) registerImage(lists[j]->list[i].path);
 }
 
 /* ---------------------------------------------------------------- pictures */

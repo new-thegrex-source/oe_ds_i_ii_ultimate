@@ -1,0 +1,17 @@
+env/oe2/moonlit
+{
+    skyDirectionalLight -74 14 2.8 0.044 0.085 0.19
+}
+
+Textures/FTEXELS_HD/FLAT16
+{
+    skyPortal env/oe2/moonlit.png 1
+}
+Textures/WTEXELS_HD/WALL10
+{
+    skyPortal env/oe2/moonlit.png 1
+}
+Textures/WTEXELS_HD/WALL9
+{
+    skyPortal env/oe2/moonlit.png 0.5
+}

@@ -207,11 +207,35 @@ void iceMegaTexture::RegisterTexture( const char* texturePath, int width, int he
 
 	// common->Printf("RegisterTexture: %s\n", texturePath);
 
-	idSubImage	 subImage = imagePacker->PackImage( width, height, false );
-	if ( subImage.width != width || subImage.height != height ) {
-		Com_Printf( "DXRT: texture atlas full, cannot place %s (%dx%d)\n", texturePath, width, height );
-		return;
+	// Late wall models on crowded city maps also need a diffuse tile.
+	// Never resize atlases with fixed subrects (sky).
+	idSubImage subImage = imagePacker->PackImage(width, height, false);
+	const int originalWidth = width, originalHeight = height;
+	const char wallPrefix[] = "Textures/WTEXELS_HD/WALL";
+	const bool canShrink = strstr(texturePath, "_norm.") != nullptr ||
+		_strnicmp(texturePath, wallPrefix, sizeof(wallPrefix)-1) == 0;
+	std::vector<byte> mip;
+	while (subImage.width != width || subImage.height != height) {
+		if (!canShrink || width < 256 || height < 256) {
+			Com_Printf("DXRT: texture atlas full, cannot place %s (%dx%d)\n", texturePath, originalWidth, originalHeight);
+			return;
+		}
+		const int stride = width * 4;
+		width /= 2;
+		height /= 2;
+		if (mip.empty()) mip.resize(size_t(width) * height * 4);
+		// Subsequent reductions may overwrite already-read rows in place.
+		for (int y = 0; y < height; ++y) {
+			const byte* src = data + y * 2 * stride;
+			byte* dst = mip.data() + y * width * 4;
+			for (int x = 0; x < width; ++x, src += 8, dst += 4)
+				for (int c = 0; c < 4; ++c)
+					dst[c] = (src[c] + src[c+4] + src[stride+c] + src[stride+c+4] + 2) / 4;
+		}
+		data = mip.data();
+		subImage = imagePacker->PackImage(width, height, false);
 	}
+	if (!mip.empty()) Com_Printf("DXRT: atlas mip %s %dx%d\n", texturePath, width, height);
 
 	// Check to make sure we don't have any megaEntries
 	iceMegaEntry newEntry;

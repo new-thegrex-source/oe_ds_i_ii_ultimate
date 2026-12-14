@@ -195,6 +195,7 @@ typedef enum {
     OE_TRAP_FLAT = 92,
     OE_TRAP_PALETTE = 93,
     OE_TRAP_CONVERT = 94,
+    OE_TRAP_FREE_POSE = 95, /* (enabled, reset) -> eye offset for software; GPU samples per frame */
     OE_TRAP_RASTER = 90, /* synchronous RGB565 renderer service; validated VM buffers */
 	OE_TRAP_MEMSET = 100,		/* (void *dst, int c, int n): fast versions for the QVM */
 	OE_TRAP_MEMCPY,				/* (void *dst, const void *src, int n) */
@@ -260,7 +261,16 @@ typedef enum {
 #define OE_HWSRC_WALL		1
 #define OE_HWSRC_SPRITE		2
 #define OE_HWSRC_FLAT		3
-#define OE_HWSRC_DLC01_BREATH	4
+#define OE_HWSRC_WAND_VIEW	5	/* OE2 viewmodel bytes: hand pose, spell glow, BREW effect flags */
+#define OE_HWSRC_STAFF_VIEW	6	/* OE2 wooden staff: hand pose and BREW effect flags */
+#define OE_HWSRC_BOB_HELD   7   /* pose 1..5 follows Bob's original idle gestures */
+#define OE_HWSRC_BOB_CRAWL  8
+#define OE_HWSRC_DAGGER_VIEW 9
+#define OE_HWSRC_BLADE_VIEW 10
+#define OE_HWSRC_HANDS_VIEW 11
+#define OE_VIEW_HURT 8
+#define OE_VIEW_INVISIBLE 16
+#define OE_VIEW_STEPPING 64	/* player is moving between tiles */
 #define OE_HWSRC( kind, n )	( ( kind ) << 24 | ( n ) )
 
 typedef struct {
@@ -282,11 +292,21 @@ typedef enum {
 	OE_HWB_MULTIPLY		/* multiplies what is behind */
 } oeHwBlend_t;
 
+#define OE_HW_BRAZIER_GLOW 0x40 /* Sprite-only overlay following a floor lamp */
+#define OE_HW_CAMPFIRE 0x80    /* Location and height of a live OE2 fire */
 #define OE_HW_DYNAMIC_GEOMETRY 0x100
 /* An opaque billboard uses alpha to carry its unshifted world X and Y as
  * signed 16-bit coordinates, X in the low word. Its quad still faces the view. */
 #define OE_HW_BILLBOARD_ORIGIN 0x200
-#define OE_HW_BLEND_FLAGS (OE_HW_DYNAMIC_GEOMETRY | OE_HW_BILLBOARD_ORIGIN)
+/* Optional metadata on an opaque world actor. The low byte stays the blend mode. */
+#define OE_HW_ACTOR 0x400
+#define OE_HW_ACTOR_SLOT_SHIFT 11
+#define OE_HW_ACTOR_RANK_SHIFT 21
+#define OE_HW_ACTOR_FACING_SHIFT 23
+#define OE_HW_ACTOR_POSE_SHIFT 26
+#define OE_HW_ACTOR_MIMIC (1 << 30)
+#define OE_HW_ACTOR_FLAGS (OE_HW_ACTOR | (1023 << OE_HW_ACTOR_SLOT_SHIFT) | (3 << OE_HW_ACTOR_RANK_SHIFT) | (7 << OE_HW_ACTOR_FACING_SHIFT) | (15 << OE_HW_ACTOR_POSE_SHIFT) | OE_HW_ACTOR_MIMIC)
+#define OE_HW_BLEND_FLAGS (OE_HW_BRAZIER_GLOW | OE_HW_CAMPFIRE | OE_HW_DYNAMIC_GEOMETRY | OE_HW_BILLBOARD_ORIGIN | OE_HW_ACTOR_FLAGS)
 
 typedef struct {
 	int		tex;			/* texture id */

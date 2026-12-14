@@ -1,0 +1,20 @@
+// Karith's q3map_sunExt azimuth, elevation and angular radius in degrees,
+// followed by the linear RGB irradiance of the OE2 blue twilight.
+env/karith/snowy/oe2_cube
+{
+    skyDirectionalLight 45 60 1.5 0.018 0.043 0.108
+}
+
+// Fraction of each texture repeat measured downwards from its top edge.
+Textures/FTEXELS_HD/FLAT16
+{
+    skyPortal env/karith/snowy/oe2_cube.png 1
+}
+Textures/WTEXELS_HD/WALL10
+{
+    skyPortal env/karith/snowy/oe2_cube.png 1
+}
+Textures/WTEXELS_HD/WALL9
+{
+    skyPortal env/karith/snowy/oe2_cube.png 0.5
+}

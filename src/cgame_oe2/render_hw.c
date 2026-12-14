@@ -22,7 +22,28 @@
 static int16_t wallTex[250][4];   /* texture numbers per media and colour effect */
 static int16_t spriteTex[1500][4];
 static int16_t flatTex[16];
-static int hwBillboardOrigins;
+static int hwBillboardOrigins, hwFireVolumes, hwFirePass;
+
+void RenderHw_firePass(int flag)
+{
+    hwFirePass = hwFireVolumes ? flag : 0;
+}
+static int hwActorPoses, hwModelEvents, actorFlags;
+
+void RenderHw_setActor(int slot, int rank, int facing, int mimic)
+{
+	actorFlags = 0;
+	if (hwActorPoses && slot >= 0 && slot < 800)
+		actorFlags = OE_HW_ACTOR | (slot << OE_HW_ACTOR_SLOT_SHIFT)
+		           | (rank << OE_HW_ACTOR_RANK_SHIFT) | (facing << OE_HW_ACTOR_FACING_SHIFT)
+		           | ((hwModelEvents && mimic) ? OE_HW_ACTOR_MIMIC : 0);
+}
+
+void RenderHw_actorPose(int frame)
+{
+	if (hwModelEvents && actorFlags)
+		actorFlags = (actorFlags & ~(15 << OE_HW_ACTOR_POSE_SHIFT)) | ((frame & 15) << OE_HW_ACTOR_POSE_SHIFT);
+}
 
 /* Render.effectFlags colour effects -> texture variant (bit 2 grey, bit 3 bright) */
 static int variant(uint32_t effectFlags)
@@ -39,9 +60,17 @@ static int variantFlags(int v)
 void RenderHw_resetTextures(Render *render)
 {
 	char enabled[8];
+	Render_resetDeaths();
 	(void)render;
 	trap_Cvar_VariableStringBuffer("oe_hwBillboardOrigins", enabled, sizeof(enabled));
 	hwBillboardOrigins = enabled[0] == '1';
+    trap_Cvar_VariableStringBuffer("oe_hwFireVolumes", enabled, sizeof(enabled));
+    hwFireVolumes = enabled[0] == '1';
+	trap_Cvar_VariableStringBuffer("oe_hwActorPoses", enabled, sizeof(enabled));
+	hwActorPoses = enabled[0] == '1';
+	trap_Cvar_VariableStringBuffer("oe_hwModelEvents", enabled, sizeof(enabled));
+	hwModelEvents = enabled[0] == '1';
+	actorFlags = 0;
 	memset(wallTex, 0, sizeof(wallTex));
 	memset(spriteTex, 0, sizeof(spriteTex));
 	memset(flatTex, 0, sizeof(flatTex));
@@ -231,7 +260,7 @@ void RenderHw_line(Render *render, const Line *line)
 	if (flags & LINE_SPRITE) {
 		tex = spriteTexture(render, line->texture, render->effectFlags);
 		if (tex)
-			shapeQuad(render, line->texture, tex, blend, alpha, flags, rshl(line->x1, 16), rshl(line->y1, 16),
+			shapeQuad(render, line->texture, tex, blend | actorFlags | hwFirePass, alpha, flags, rshl(line->x1, 16), rshl(line->y1, 16),
 			          rshl(line->x2, 16), rshl(line->y2, 16), line->z1, line->z2);
 		return;
 	}
@@ -261,11 +290,12 @@ void RenderHw_billboard(Render *render, int x, int y, int left, int right, int u
 	if (seg->flags & LINE_SPRITE) {
 		tex = spriteTexture(render, seg->texture, render->effectFlags);
 		if (tex) {
-			if (blend == OE_HWB_OPAQUE && hwBillboardOrigins) {
+			if (hwFirePass == OE_HW_CAMPFIRE) blend = OE_HWB_OPAQUE;
+            if (hwFirePass == OE_HW_CAMPFIRE || (blend == OE_HWB_OPAQUE && hwBillboardOrigins)) {
 				blend |= OE_HW_BILLBOARD_ORIGIN;
 				alpha = (int)(((uint32_t)y << 16) | ((uint32_t)x & 0xffffu));
 			}
-			shapeQuad(render, seg->texture, tex, blend, alpha, seg->flags, x1, y1, x2, y2, u1, u2);
+			shapeQuad(render, seg->texture, tex, blend | actorFlags | hwFirePass, alpha, seg->flags, x1, y1, x2, y2, u1, u2);
 		}
 	} else {
 		tex = wallTexture(render, seg->texture, render->effectFlags);
@@ -273,40 +303,6 @@ void RenderHw_billboard(Render *render, int x, int y, int left, int right, int u
 			wallSlices(render, tex, 0, blend, alpha, seg->flags, x1, y1, x2, y2, u1, u2);
 	}
 }
-
-#ifdef OE2_DLC01
-void RenderHw_drawDragonPart(Render *render, int media, int x, int y, int z, int flip)
-{
-	int tex = spriteTexture(render, media, 0);
-	if (!tex) return;
-	/* OE1's parts share a 64-unit square. Use the original pivots and full
-	 * texture coordinates, independent of the OE2 slot's trimmed sprite. */
-	Hw_wall(tex, OE_HWB_OPAQUE | OE_HW_DYNAMIC_GEOMETRY, 255,
-	        rshl(x + 32, 16), rshl(y, 16), rshl(x - 32, 16), rshl(y, 16),
-	        rshl(z - 32, 16), rshl(z + 32, 16), flip ? 0x10000 : 0,
-	        flip ? 0 : 0x10000, 0, 0x10000);
-}
-
-static void RenderHw_drawLairOrnaments(Render *render)
-{
-	/* Original DS wall quads, in native coordinates. */
-	static const int quads[][4] = {
-		{964,1168,964,1124}, {886,1017,842,1017}, {652,1078,652,1034},
-		{820,1034,820,1078}, {629,1019,586,1020},
-	};
-	char active[8];
-	int i, tex;
-	if (render->mapIdx != 18) return;
-	trap_Cvar_VariableStringBuffer("r_dx12RTXActive", active, sizeof(active));
-	if (active[0] != '1') return;
-	tex = spriteTexture(render, render->spriteRemap[213], 0);
-	if (!tex) return;
-	for (i = 0; i < (int)(sizeof(quads) / sizeof(quads[0])); ++i)
-		Hw_wall(tex, OE_HWB_OPAQUE | OE_HW_DYNAMIC_GEOMETRY, 255,
-		        rshl(quads[i][0], 16), rshl(quads[i][1], 16), rshl(quads[i][2], 16),
-		        rshl(quads[i][3], 16), rshl(36, 16), rshl(100, 16), 0, 0x10000, 0, 0x10000);
-}
-#endif
 
 /* Render_render, once the view is set up: the camera and the floor/ceiling planes. */
 void RenderHw_beginFrame(Render *render)
@@ -329,9 +325,6 @@ void RenderHw_beginFrame(Render *render)
 	s->ceilZ = rshl(render->effCeil, 16);
 
 	Render_prepareSpriteLights(render);
-#ifdef OE2_DLC01
-	RenderHw_drawLairOrnaments(render);
-#endif
 
     tiles = Hw_flatTiles();
 	for (i = 0; i < 1024; i++) {

@@ -106,10 +106,6 @@ int Dir_relativeQuadrant(int x, int ax, int ay, int angle, int bx, int by)
 /* 0x0001a0b4: parm -1 matches any */
 EntityDef *EntityDefs_find(EntityDefManager *defs, int eType, int eSubType, int parm)
 {
-#ifdef OE2_DLC01
-	if (eType == 6 && eSubType == 1 && parm == OE2_DRAGON_BREATH_WEAPON)
-		return Dlc01_WeaponDefinition();
-#endif
 	for (int i = 0; i < defs->numDefs; i++) {
 		EntityDef *d = &defs->list[i];
 		if (d->eType == eType && d->eSubType == eSubType && (parm == -1 || d->parm == parm))
@@ -179,7 +175,6 @@ int EntityDef_startup(EntityDefManager *ed)
 /* 0x0003c160 */
 void EntityDefManager_shutdown(EntityDefManager *edm)
 {
-	Dlc01_FreeWeapon();
 	for (int i = 0; i < edm->numDefs; i++) {
 		String_release(&edm->list[i].description);
 		String_release(&edm->list[i].longName);
@@ -559,6 +554,8 @@ void Entity_attack(Entity *self)
 /* 0x0000c4a8: blood splats on the walls around a dying monster */
 void Entity_spawnBloodFX(Entity *self)
 {
+	if (Render_censorMonster(self))
+		return;
 	if (arm_bit(self->def->eSubType) & 0x7ce3) {
 		Sprite *spr = entSprite(self);
 		Game_spawnWallSpritesAround(g_app->game, spr->x >> 6, spr->y >> 6, 0xa1, 0);
@@ -939,6 +936,8 @@ void Entity_died(Entity *self, int byPlayer)
 		Game_executeTile(app->game, self->def->eSubType == 12, 1, 0xf000, 1);
 	}
 
+	if (spr->info & 0x10000)
+		Render_queueHiddenDeath(app->render, spr);
 	int counts[2] = { 0, 1 }; /* {dead, total} level monsters */
 	if (!(self->monster->flags & 0x80))
 		Game_countMonsters(NULL, counts);
@@ -975,7 +974,6 @@ void Entity_died(Entity *self, int byPlayer)
 		Player_addXP(player, bonus);
 		player->killedMonstersLevels |= levelBit;
 	}
-	if (counts[0] == counts[1]) Dlc01_RatsCleared(1);
 
 	if ((self->info & 0x1020000) == 0 && self->def->eSubType != 2 && self->def->eSubType != 4 &&
 	    self->def->eSubType != 9) {

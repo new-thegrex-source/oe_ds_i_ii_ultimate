@@ -119,7 +119,7 @@ int FreeMove_update(Canvas *cv, int canMove)
 {
 	Applet *app = g_app;
 	oeFreeMove_t in;
-	int card, ang, s, c;
+	int card, ang, s, c, eyeOffset;
 
 	mode = trap_FreeMove(&in);
     if(mode==OE_MOVE_TIMER) {
@@ -135,9 +135,12 @@ int FreeMove_update(Canvas *cv, int canMove)
 
 	if (mode == OE_MOVE_TURNS || cv->snapView || Game_isCinematicActive(app->game) || cv->moveCount > 0 ||
 	    app->game->arrived || cv->viewX != cv->destX || cv->viewY != cv->destY || cv->viewAngle != cv->destAngle) {
+		trap_FreePose(0, 1);
 		synced = 0;
 		return 0;
 	}
+	eyeOffset = trap_FreePose(canMove && cv->state == ST_PLAYING && !app->player->isFamiliar && !app->player->statusEffects[SE_FROZEN].turns,
+	                          !synced || cv->destX != lastDestX || cv->destY != lastDestY);
 	if (!synced || cv->destX != lastDestX || cv->destY != lastDestY) {
 		/* a new place (start, teleport, a step of the game's own) */
 		fx = cv->destX << 8;
@@ -191,6 +194,9 @@ int FreeMove_update(Canvas *cv, int canMove)
 		app->player->ce.x = cv->viewX;
 		app->player->ce.y = cv->viewY;
 	}
+	/* Only offset the rendered eye: grid steps, triggers and saves use the original height. */
+	cv->viewZ += eyeOffset;
 	Canvas_renderView(cv, fx >> 8, fy >> 8, ang);
+	cv->viewZ -= eyeOffset;
 	return 1;
 }

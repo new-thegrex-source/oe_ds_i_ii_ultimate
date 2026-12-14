@@ -6,6 +6,8 @@
     <ClCompile Include="..\src\client\cl_main.c"><Filter>client</Filter></ClCompile>
     <ClCompile Include="..\src\client\cl_scrn.c"><Filter>client</Filter></ClCompile>
     <ClCompile Include="..\src\client\cl_hw.c"><Filter>client</Filter></ClCompile>
+    <ClCompile Include="..\src\client\cl_wallmodel.c"><Filter>client</Filter></ClCompile>
+    <ClCompile Include="..\src\client\cl_oe2models.c"><Filter>client</Filter></ClCompile>
     <ClCompile Include="..\src\client\cl_dsmap.c"><Filter>client</Filter></ClCompile>
     <ClCompile Include="..\src\client\cl_ui.c"><Filter>client</Filter></ClCompile>
     <ClCompile Include="..\src\qcommon\cmd.c"><Filter>qcommon</Filter></ClCompile>

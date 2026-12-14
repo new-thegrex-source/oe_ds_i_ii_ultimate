@@ -29,9 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #define PRODUCT_NAME              "oe-client"
 
-#ifndef PRODUCT_VERSION
-# define PRODUCT_VERSION          "0.1"
-#endif
+#include "oe_version.h"
 
 #define CLIENT_WINDOW_TITLE       "Orcs & Elves"
 #define CLIENT_WINDOW_MIN_TITLE   "Orcs & Elves"

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include <windows.h>
+#include <wrl/client.h>
 #include <d3d12.h>
 #include "DXSampleHelper.h"
 #include <dxcapi.h>
@@ -20,7 +21,9 @@ namespace nv_helpers_dx12
 //--------------------------------------------------------------------------------------------------
 //
 //
-inline ID3D12Resource* CreateBuffer( ID3D12Device* m_device, uint64_t size, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES initState, const D3D12_HEAP_PROPERTIES& heapProps )
+// Transfer the initial COM reference to the caller. Assigning a raw pointer
+// from CreateCommittedResource to ComPtr would AddRef on every map load.
+inline Microsoft::WRL::ComPtr<ID3D12Resource> CreateBuffer( ID3D12Device* m_device, uint64_t size, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES initState, const D3D12_HEAP_PROPERTIES& heapProps )
 {
 	D3D12_RESOURCE_DESC bufDesc = {};
 	bufDesc.Alignment			= 0;
@@ -35,7 +38,7 @@ inline ID3D12Resource* CreateBuffer( ID3D12Device* m_device, uint64_t size, D3D1
 	bufDesc.SampleDesc.Quality	= 0;
 	bufDesc.Width				= size;
 
-	ID3D12Resource* pBuffer;
+	Microsoft::WRL::ComPtr<ID3D12Resource> pBuffer;
 	ThrowIfFailed( m_device->CreateCommittedResource( &heapProps, D3D12_HEAP_FLAG_NONE, &bufDesc, initState, nullptr, IID_PPV_ARGS( &pBuffer ) ) );
 	return pBuffer;
 }
@@ -146,14 +149,14 @@ inline IDxcBlob*				   CompileShaderLibrary( LPCWSTR fileName )
 //--------------------------------------------------------------------------------------------------
 //
 //
-inline ID3D12DescriptorHeap* CreateDescriptorHeap( ID3D12Device* device, uint32_t count, D3D12_DESCRIPTOR_HEAP_TYPE type, bool shaderVisible )
+inline Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> CreateDescriptorHeap( ID3D12Device* device, uint32_t count, D3D12_DESCRIPTOR_HEAP_TYPE type, bool shaderVisible )
 {
 	D3D12_DESCRIPTOR_HEAP_DESC desc = {};
 	desc.NumDescriptors				= count;
 	desc.Type						= type;
 	desc.Flags						= shaderVisible ? D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE : D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
 
-	ID3D12DescriptorHeap* pHeap;
+	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> pHeap;
 	ThrowIfFailed( device->CreateDescriptorHeap( &desc, IID_PPV_ARGS( &pHeap ) ) );
 	return pHeap;
 }

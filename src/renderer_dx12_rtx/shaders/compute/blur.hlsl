@@ -141,12 +141,14 @@ void vblur_main( uint3 gid : SV_GroupID, uint gindex : SV_GroupIndex, uint3 disp
     }
 
     const float4 ui = uiTextureBuffer.Load(int3(coord, 0));
-    float4 scene = upscaled ? dlssBuffer.Load(int3(coord, 0)) : AlbedoBufferIn.Load(int3(scenePixel, 0));
+    const float4 surface = AlbedoBufferIn.Load(int3(scenePixel, 0));
+    float4 scene = upscaled ? dlssBuffer.Load(int3(coord, 0)) : surface;
     if (fxaa && !scaled && ui.a < 0.001)
         scene.rgb = ApplyFXAA(AlbedoBufferIn, coord, scene.rgb);
     if (ao && all(scenePixel >= aoViewport.xy) && all(scenePixel < aoViewport.xy + aoViewport.zw))
-        scene.rgb *= lerp(1.0, aoBuffer.Load(int3(scenePixel, 0)).r, 0.45);
+        scene.rgb *= lerp(1.0, aoBuffer.Load(int3(scenePixel, 0)).r, 0.45 * surface.a);
 
+    light = lerp(1.0, light, surface.a);
     BufferOut[coord] = light * sceneExposure * float4(scene.rgb, 1) * (1.0 - ui.a) + ui;
 
 }
@@ -161,9 +163,10 @@ void scaled_composite_main(uint3 thread : SV_DispatchThreadID)
     const int2 coord = thread.xy;
     const int2 scenePixel = min(int2(float2(coord + 0.5) * float2(inputWidth, inputHeight) / float2(width, height)),
         int2(inputWidth - 1, inputHeight - 1));
-    float3 scene = upscaled ? dlssBuffer.Load(int3(coord, 0)).rgb : AlbedoBufferIn.Load(int3(scenePixel, 0)).rgb;
+    const float4 surface = AlbedoBufferIn.Load(int3(scenePixel, 0));
+    float3 scene = upscaled ? dlssBuffer.Load(int3(coord, 0)).rgb : surface.rgb;
     if (ao && all(scenePixel >= aoViewport.xy) && all(scenePixel < aoViewport.xy + aoViewport.zw))
-        scene *= lerp(1.0, aoBuffer.Load(int3(scenePixel, 0)).r, 0.45);
+        scene *= lerp(1.0, aoBuffer.Load(int3(scenePixel, 0)).r, 0.45 * surface.a);
     scene = saturate(scene * sceneExposure);
     if (reserved)
         sceneWithoutHud[coord] = float4(scene, 1);

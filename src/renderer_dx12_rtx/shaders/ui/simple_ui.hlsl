@@ -10,14 +10,16 @@ struct VSOutput
 	noperspective float3 TexCoord : TEXCOORD; /* (s/w, t/w, 1/w) for perspective-correct sampling */
 	float2 reliefLight : TEXCOORD1;
     nointerpolation float3 reliefView : TEXCOORD2;
+    noperspective float2 skyUV : TEXCOORD3;
 	float4 Color : COLOR; /* rgb = modulate, a = alphaTest threshold (GE128=~0.5, else 0) */
 };
 
-VSOutput VSMain( float4 Position : POSITION, float3 TexCoord : TEXCOORD0, float4 Color : COLOR, float3 reliefView : TEXCOORD1 )
+VSOutput VSMain( float4 Position : POSITION, float3 TexCoord : TEXCOORD0, float4 Color : COLOR, float3 reliefView : TEXCOORD1, float2 skyUV : TEXCOORD2 )
 {
 	VSOutput result;
 	result.reliefLight = Position.zw;
     result.reliefView = reliefView;
+    result.skyUV = skyUV;
 	result.Position = mul( mvp, TexCoord.z < 0 ? float4(Position.xy,0,1) : Position );
 	result.TexCoord = TexCoord;
 	result.Color = Color;
@@ -27,6 +29,7 @@ VSOutput VSMain( float4 Position : POSITION, float3 TexCoord : TEXCOORD0, float4
 Texture2D uTex0 : register( t1 );
 SamplerState uSampler0 : register( s2 );
 Texture2D<float> modelDepthTexture : register(t3);
+Texture2D<float4> spriteSkyTexture : register(t4);
 
 float4 PSMain( VSOutput input ) : SV_TARGET
 {
@@ -106,7 +109,15 @@ float4 PSMain( VSOutput input ) : SV_TARGET
         shade = clamp(0.48 + 0.52*normal.z + dot(normal.xy,input.reliefLight),0.35,1.5);
     }
     float4 albedo = uTex0.Sample( uSampler0, uv );
+    const uint zone = materialFlags >> 3;
+    if (zone != 0) {
+        float foliage = smoothstep(.0, .13, albedo.g - min(albedo.r, albedo.b)) * smoothstep(-.04, .045, albedo.g-albedo.r);
+        float3 pigment = zone == 1 ? float3(.97,.36,1.22) : float3(1.24,.72,.24);
+        albedo.rgb = lerp(albedo.rgb, pigment * albedo.g + albedo.b * .14, foliage);
+    }
     if (originalAlpha >= 0) albedo.a = originalAlpha;
+    float3 sky = 0;
+    if (input.skyUV.x > 0) sky = spriteSkyTexture.SampleLevel(uSampler0, input.skyUV / invw, 0).rgb;
     if (input.Color.a > 1.0) {
         clip(albedo.a - (input.Color.a - 1.0));
         float3 baseColor = pow(saturate(albedo.rgb), 2.2);
@@ -127,13 +138,19 @@ float4 PSMain( VSOutput input ) : SV_TARGET
                 (input.Color.rgb - direct + direct * diffuse * (1 - 0.55 * metal))
                 + direct * f0 * gloss * diffuse * lerp(2.1, 0.35, roughness);
         }
+        linearColor += baseColor * sky * shade * (pbr ? 1 - 0.55 * material.g : 1);
         float luminance = dot(linearColor, float3(0.2126, 0.7152, 0.0722));
         // The ray-traced world uses this same tone curve and composite exposure.
         albedo.rgb = 3.5 * pow(saturate(linearColor / (1.0 + luminance)), 1.0 / 2.2);
     } else {
         if (input.Color.a < 0) albedo.a *= saturate(-input.Color.a - 1.0);
         else clip(albedo.a - input.Color.a);
-        albedo.rgb *= lerp(input.Color.rgb * shade, float3(1.15, 1.15, 1.15), emission);
+        const float3 modulation = lerp(input.Color.rgb * shade, float3(1.15, 1.15, 1.15), emission);
+        // Authored maps can draw sprites with the legacy modulation curve.
+        // Add visible sky energy in linear light under that same exposure.
+        if (any(sky > 0))
+            albedo.rgb *= pow(pow(max(modulation, 0), 2.2) + pow(3.5, 2.2) * sky * shade, 1.0 / 2.2);
+        else albedo.rgb *= modulation;
     }
 	return albedo;
 }

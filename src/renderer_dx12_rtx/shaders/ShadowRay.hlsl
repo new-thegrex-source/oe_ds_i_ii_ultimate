@@ -1,19 +1,19 @@
-// #DXR Extra - Another ray type
+#include "Common.hlsl"
+#include "CameraParams.hlsli"
 
-// Ray payload for the shadow rays
-struct ShadowHitInfo
-{
-	bool isHit;
-	float4 vertinfo;
-	uint vertexBase;
-	uint instance;
-	float2 baryUV;
-};
+StructuredBuffer<STriVertex> BTriVertex : register(t0);
+StructuredBuffer<SInstanceProperties> BInstanceProperties : register(t2);
 
-struct Attributes
+[shader("closesthit")]
+void SkyClosestHit(inout SkyVisibilityHit hit, Attributes attrib)
 {
-	float2 uv;
-};
+	const uint index = BInstanceProperties[InstanceID()].startVertex + 3 * PrimitiveIndex();
+	const STriVertex endpoint = BTriVertex[index];
+	hit.visible = endpoint.st.z == SkyPortalSurface && all(endpoint.vtinfo.xy == skyLightAtlasOrigin);
+}
+
+[shader("miss")]
+void SkyMiss(inout SkyVisibilityHit hit) { hit.visible = false; }
 
 [shader( "closesthit" )]
 void ShadowClosestHit( inout ShadowHitInfo hit,	Attributes bary )
@@ -21,7 +21,7 @@ void ShadowClosestHit( inout ShadowHitInfo hit,	Attributes bary )
 	hit.isHit = true;
 	hit.vertexBase = 3 * PrimitiveIndex();
 	hit.instance = InstanceID();
-	hit.baryUV = bary.uv;
+	hit.baryUV = bary.bary;
 	hit.vertinfo.xyz = WorldRayOrigin() + RayTCurrent() * WorldRayDirection();
 }
 

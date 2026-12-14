@@ -273,7 +273,7 @@ static void buildArmory(Menu *menu, MenuSystem *ms)
 /* 0x130 food: two of the entries depend on whether this is map 2 */
 static void buildFood(Menu *menu, MenuSystem *ms)
 {
-	int sellsDwarvenAle = g_app->canvas->mapId == 2 || Dlc01_IsBarracks();
+	int sellsDwarvenAle = g_app->canvas->mapId == 2;
 
 	storeHeader(menu, ms);
 	addTitleId(menu, 0x10c);
@@ -451,7 +451,7 @@ static void buildWeapons(Menu *menu, MenuSystem *ms)
 		}
 		String_appendString(&name, &def->name);
 		String_ctor(&ammo);
-		int ammoType = OE2_PLAYER_WEAPON(w)->ammoType;
+		int ammoType = app->combat->weapons[w].ammoType;
 		if (ammoType == 0) {
 			String_appendCStr_76f0(&ammo, mod_cstr(MOD_STR_DOT));
 			String_appendCStr_76f0(&ammo, mod_cstr(MOD_STR_DOT));

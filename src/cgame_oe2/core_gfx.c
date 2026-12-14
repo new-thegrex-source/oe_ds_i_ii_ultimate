@@ -450,6 +450,9 @@ void Particles_spawnBlood(Combat *combat, int dist, int color, int count, int yO
 		target->monster->f60 = app->time + 100;
 	if (count == -1)
 		count = Combat_calcGibScale(combat, dist);
+	/* Keep the kill, statistics and loot decisions above intact. */
+	if (Render_censorMonster(target))
+		return;
 	ps->vxMin = -0x96;
 	ps->vxMax = 100;
 	ps->vyMin = effect ? -0xaf : -0xa0;
